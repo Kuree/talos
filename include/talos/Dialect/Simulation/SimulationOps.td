@@ -66,7 +66,7 @@ def SimDesignOp : SimOp<"design", [
 ]> {
   let summary = "isolated flattened simulation design";
   let description = [{
-    Owns one flattened descriptor and code-unit inventory. When present,
+    Owns one flattened descriptor and code-unit table. When present,
     `time_precision_fs` defines the femtosecond duration of one
     `simulation.time` tick for every nested code unit.
   }];
@@ -87,9 +87,8 @@ def SimVPIDefinitionDeclOp : SimOp<"vpi_definition.decl", [
   let summary = "shared source definition identity for VPI instances";
   let description = [{
     Preserves one source module, interface, program, or built-in primitive
-    definition independently of its elaborated instances. Definition-invariant VPI metadata can therefore
-    be serialized once and reached through compact instance bindings. This is
-    reflection inventory only and never participates in executable scheduling.
+    definition independently of its elaborated instances so definition-level
+    VPI metadata is serialized once and shared through instance bindings.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I32Attr:$vpi_kind,
                        StrAttr:$definition_name,
@@ -109,7 +108,7 @@ def SimVPIDefinitionBindingOp : SimOp<"vpi_definition.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "bind an exact primitive instance to its shared definition";
+  let summary = "bind a primitive instance to its shared definition";
   let arguments = (ins FlatSymbolRefAttr:$source,
                        FlatSymbolRefAttr:$definition);
   let assemblyFormat = "$source `to` $definition attr-dict";
@@ -121,10 +120,9 @@ def SimVPIDefinitionMemberDeclOp : SimOp<"vpi_definition_member.decl", [
   ]> {
   let summary = "shared source declaration owned by a VPI definition";
   let description = [{
-    Stores definition-invariant declaration identity once. Elaborated scopes
-    reach the member through their definition binding; specialization-specific
-    type and value metadata is carried by separate compact bindings. These ops
-    are cold reflection inventory and never participate in scheduling.
+    Stores definition-level declaration identity once. Elaborated scopes reach
+    the member through their definition binding; specialization-specific type
+    and value metadata live on separate bindings.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                        FlatSymbolRefAttr:$definition, I32Attr:$vpi_kind,
@@ -152,12 +150,12 @@ def SimVPIDefinitionTypeDefaultOp : SimOp<"vpi_definition_type_default", [
   ]> {
   let summary = "original builtin typespec source of a shared member";
   let description = [{
-    Stores an original type source independently of effective specialization types.
-    The exact member must be a TypeParameter with has_original_default or a
-    type-target ParamAssign with has_original_rhs. This
-    bounded form admits anonymous builtin leaf types, without nominal or alias
-    identity. A type parameter reference uses an exact Expr (default) or Rhs
-    (assignment) relation instead.
+    Stores an original type source independently of effective specialization
+    types. `member` must be a `TypeParameter` with `has_original_default` or a
+    type-target `ParamAssign` with `has_original_rhs`. This form covers
+    anonymous built-in leaf types without nominal or alias identity; a type
+    parameter reference uses an `Expr` (default) or `Rhs` (assignment) relation
+    instead.
   }];
   let arguments = (ins FlatSymbolRefAttr:$member,
                        SimVPITypeSemanticsAttr:$original_type);
@@ -172,8 +170,8 @@ def SimVPIDefinitionSpecializationDeclOp
       ]> {
   let summary = "shared elaborated specialization of a VPI definition";
   let description = [{
-    Names one unique ordered set of effective member types and immutable
-    values. Any number of elaborated scopes may reference the specialization.
+    Names a unique ordered set of effective member types and constant values
+    shared by elaborated scopes with the same specialization.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                        FlatSymbolRefAttr:$definition);
@@ -185,7 +183,7 @@ def SimVPIDefinitionMemberSpecializationOp
         DeclareOpInterfaceMethods<SymbolUserOpInterface>,
         MemoryEffects<[MemWrite<SimInventoryResource>]>
       ]> {
-  let summary = "effective type and immutable value in a shared specialization";
+  let summary = "effective type and constant value in a shared specialization";
   let arguments = (ins FlatSymbolRefAttr:$specialization,
                        FlatSymbolRefAttr:$member,
                        SimVPITypeSemanticsAttr:$effective_type,
@@ -221,11 +219,9 @@ def SimVPIDefinitionMemberInstanceRelationOp
       ]> {
   let summary = "instance-specific relation from a synthetic VPI member";
   let description = [{
-    Preserves a sparse relation whose source is the allocation-free VPI
-    cursor formed from `scope_id` and `member`.  This keeps high-connection
-    provenance distinct even when multiple reference formals ultimately alias
-    the same simulated storage.  The inventory is cold and never participates
-    in executable scheduling.
+    Preserves a sparse relation whose source is the VPI cursor formed from
+    `scope_id` and `member`, keeping high-connection origins distinct even when
+    multiple `ref` formals alias the same storage.
   }];
   let arguments = (ins I64Attr:$scope_id, FlatSymbolRefAttr:$member,
                        I32Attr:$selector, SimVPIRelationMode:$mode,
@@ -242,7 +238,7 @@ def SimScopeDeclOp : SimOp<"scope.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable numeric hierarchy, coverage, and VPI descriptor";
+  let summary = "numeric hierarchy, coverage, and VPI scope descriptor";
   let arguments = (ins I64Attr:$id, OptionalAttr<I64Attr>:$parent,
                        OptionalAttr<StrAttr>:$hierarchical_name,
                        OptionalAttr<StrAttr>:$debug_name,
@@ -265,13 +261,13 @@ def SimCodeUnitDeclOp : SimOp<"code_unit.decl", [
     SimDesignLevel,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable process or zero-time function inventory record";
+  let summary = "process or zero-time function descriptor";
   let description = [{
     Retains the elaborated identity and lexical hierarchy of a code unit even
-    when IPO erases its executable `simulation.func`. The ID is stable across
-    compilation modes and is also the runtime process handle ID. Entry kinds
-    without a source-level VPI object are intrinsically internal. The optional
-    `internal` marker additionally hides a normally source-visible entry kind.
+    when optimization erases its `simulation.func`. The ID is stable across
+    compilation modes and serves as the runtime process handle ID. Entry kinds
+    without a source-level VPI object are always internal; the optional
+    `internal` marker hides a normally source-visible entry kind.
   }];
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id,
                        SimEntryKind:$code_unit_kind,
@@ -306,10 +302,9 @@ def SimVPICodeUnitScopeBindingOp : SimOp<"vpi_code_unit_scope.bind", [
   ]> {
   let summary = "source callable scope of an internal executable code unit";
   let description = [{
-    Connects an executable ABI helper to the exact source task or function it
-    implements. The source anchor retains its own public identity; the helper
-    never becomes a second public callable. This declaration is independent of
-    any call occurrence or runtime activation.
+    Connects an executable helper to the source task or function it implements.
+    The source anchor keeps its public identity and the helper never becomes a
+    second public callable.
   }];
   let arguments = (ins I64Attr:$code_unit_id, FlatSymbolRefAttr:$source);
   let assemblyFormat = "$code_unit_id `to` $source attr-dict";
@@ -319,18 +314,15 @@ def SimVPICodeUnitScopeBindingOp : SimOp<"vpi_code_unit_scope.bind", [
 def SimStatementDeclOp : SimOp<"statement.decl", [
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable VPI statement identity";
+  let summary = "VPI statement identity";
   let description = [{
-    Describes one elaborated statement occurrence independently of executable
-    fragments and bytecode. The exact callback sites are separate inventory
-    records because one statement (notably `for`) may have multiple semantic
-    cbStmt points. `scope_id` is the physical/runtime enclosing scope. The
-    optional code-unit ID owns behavioral statements; scope-owned static
-    statement objects omit it, and their incoming containment relation is the
-    authoritative exact lexical owner (for example, an unbacked generate
-    scope). Statement nesting is represented only by `parent_id`. Source
-    provenance is retained when the frontend provides it, but does not control
-    whether the statement exists.
+    Describes one elaborated statement independently of executable fragments
+    and bytecode. `cbStmt` callback sites are separate records because a single
+    statement (such as `for`) may have multiple callback points. `scope_id` is
+    the enclosing runtime scope. Behavioral statements carry `code_unit_id`;
+    scope-owned static statements omit it and get their lexical owner (for
+    example, an unbacked generate scope) from their incoming containment
+    relation. Statement nesting is given by `parent_id`.
   }];
   let arguments = (ins I64Attr:$id, OptionalAttr<I64Attr>:$code_unit_id,
                        I64Attr:$scope_id, I32Attr:$vpi_kind,
@@ -346,16 +338,14 @@ def SimStatementDeclOp : SimOp<"statement.decl", [
 def SimVPILocalDeclOp : SimOp<"vpi_local.decl", [
     Symbol, MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable declaration of a frame automatic variable";
+  let summary = "declaration of a frame automatic variable for VPI";
   let description = [{
-    Preserves a local declaration independently of any runtime activation or
-    storage allocation. Its owner is the exact lexical code unit; `within`
-    names the nearest retained procedural scope statement when present.
-    Without `within`, the owner must be a task or function scope. Declaration
-    ordinals are dense within each exact scope. The stable ID belongs to the
-    independent local-declaration namespace. This operation does not initialize
-    or allocate storage; an executable binding supplies the current automatic
-    reference after that reference exists.
+    Preserves a local declaration independently of runtime activations or
+    storage allocation. Its owner is its lexical code unit, or the enclosing
+    procedural scope statement named by `within` (omitted only for task or
+    function scopes). Declaration ordinals are dense within each scope, and the
+    ID belongs to the local-declaration namespace. Live storage is attached
+    separately by `simulation.vpi.frame.bind`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$code_unit_id, I64Attr:$scope_id,
@@ -374,13 +364,12 @@ def SimVPIForeachDeclOp : SimOp<"vpi_foreach.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact fixed-array foreach collection and ordered index declarations";
+  let summary = "fixed-array foreach collection and ordered index declarations";
   let description = [{
-    Names an existing foreach statement and its whole fixed-array declaration.
-    Each loop_variables entry is an exact local symbol or a unit attribute for
-    a skipped dimension. Positions are source order, independent of the dense
-    local declaration ordinals. Skips serialize as distinct unnamed NullOp
-    occurrences; actual index variables retain their declaration identities.
+    Names a `foreach` statement and its fixed-array collection. Each entry in
+    `loop_variables` is a local symbol or a unit attribute for a skipped
+    dimension, in source order. Skipped dimensions serialize as distinct
+    unnamed `NullOp` entries.
   }];
   let arguments = (ins I64Attr:$statement_id,
                        SimVPIObjectRefAttr:$collection,
@@ -391,15 +380,13 @@ def SimVPIForeachDeclOp : SimOp<"vpi_foreach.decl", [
 
 def SimVPIStaticLocalBindingOp : SimOp<"vpi_static_local.bind",
     [MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
-  let summary = "exact procedural scope of existing static variable storage";
+  let summary = "procedural scope of static variable storage";
   let description = [{
-    Refines an existing static storage declaration's source owner without
-    introducing another variable identity. The owner is a task/function or
-    the nearest retained scope statement of the exact lexical code unit.
-    The ordinal is source declaration order across automatic and static
-    declarations; automatic declarations retain their separate dense frame
-    inventory ordinal and carry source_ordinal when the orders differ.
-    Delegated class and named-event identities use their own owner bindings.
+    Records the procedural owner (a task, function, or enclosing scope
+    statement) of an existing static storage declaration without creating a new
+    variable identity. `ordinal` is the source declaration order across both
+    automatic and static declarations; automatic declarations keep their own
+    dense frame ordinal and carry `source_ordinal` when the two differ.
   }];
   let arguments = (ins I64Attr:$storage_id, I64Attr:$code_unit_id,
                        OptionalAttr<I64Attr>:$statement_scope_id,
@@ -412,15 +399,13 @@ def SimVPIFrameBindOp : SimOp<"vpi.frame.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimExternalResource>]>
   ]> {
-  let summary = "bind an exact automatic local declaration to its live storage";
+  let summary = "bind an automatic local declaration to its live storage";
   let description = [{
-    The reference names an owned automatic allocation of the declaration's
-    exact normalized type. The active frame must own that declaration's
-    lexical scope. This establishes a weak observation binding: it neither
-    initializes the source variable nor retains its storage or managed values.
-    Source lowering keeps the allocation's observation borrow alive through
-    the corresponding frame exit. Ref/inout aliases require their own explicit
-    alias representation and must not be passed as owned local allocations.
+    Binds an owned automatic allocation of the declaration's normalized type to
+    a VPI local declaration in the active frame. The binding is a weak
+    observation reference: it neither initializes the variable nor keeps its
+    storage alive past frame exit. `ref`/`inout` aliases use separate alias
+    bindings instead.
   }];
   let arguments = (ins SimContextType:$execution_context, SimRefType:$reference,
                        FlatSymbolRefAttr:$declaration);
@@ -430,12 +415,12 @@ def SimVPIFrameBindOp : SimOp<"vpi.frame.bind", [
 
 def SimVPIInitializerBindingOp : SimOp<"vpi_initializer_binding",
     [MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
-  let summary = "exact static source storage initialized by an internal helper";
+  let summary = "static source storage initialized by an internal helper";
   let description = [{
-    Binds a nonprocedural initializer's executable identity to existing static
-    source storage. The helper introduces no procedural scope or frame. Calls
-    retain their helper owner and derive their lexical scope from the source
-    variable, including the canonical class property for static class storage.
+    Binds a nonprocedural initializer helper to existing static source storage.
+    The helper introduces no procedural scope or frame; calls inside it derive
+    their lexical scope from the initialized variable, including static class
+    properties.
   }];
   let arguments = (ins I64Attr:$code_unit_id, I64Attr:$storage_id);
   let assemblyFormat = "$code_unit_id `storage` $storage_id attr-dict";
@@ -445,21 +430,17 @@ def SimVPIInitializerBindingOp : SimOp<"vpi_initializer_binding",
 def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
     Symbol, MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable identity of one source task/function call";
+  let summary = "VPI identity of a source task or function call";
   let description = [{
-    Identifies the actual call occurrence independently of executable clones.
-    A discarded call may alias its existing statement identity. Calls nested
-    within another expression have independent unnamed expression identities;
-    they never acquire a fabricated statement-containment edge. The enclosing
-    statement provides lexical context only. The optional callee code-unit ID
-    identifies a statically resolved source declaration, not a dynamic override.
-    A user-defined system task call (IEEE 1800-2023 36.9.1) carries its dense
-    slot, which the runtime binds to a VPI registration at startup.
-    An expression function call with a packed integral or real result keeps
-    its elaborated result `type` and `vpi_type`, so an operation can use the
-    call as an operand. Known limitation: VPI cannot evaluate the call on
-    demand, so reading a value that contains it reports that no result was
-    retained.
+    Identifies a source call independently of executable clones. A discarded
+    call may share its statement identity, while nested expression calls carry
+    unnamed expression identities without a statement-containment edge. The
+    optional `callee_code_unit_id` names a statically resolved declaration.
+    User-defined system task calls (IEEE 1800-2023 36.9.1) carry a slot bound
+    to a VPI registration at startup. Expression function calls with packed
+    integral or real results keep `type` and `vpi_type`; VPI cannot evaluate
+    calls on demand, so reading a value containing one reports no retained
+    result.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$code_unit_id, I64Attr:$scope_id,
@@ -478,13 +459,13 @@ def SimVPICallDeclOp : SimOp<"vpi_call.decl", [
   let hasVerifier = 1;
 }
 
-// Declaration-owned callable facts survive executable IPO. These are original
+// Declaration-owned callable facts survive optimization. These are original
 // source ABI types, before hidden receivers, captures, or return slots.
 def SimVPICallableDeclOp : SimOp<"vpi_callable.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "original callable ABI and interface export provenance";
+  let summary = "source callable ABI and interface export bindings";
   let arguments = (ins I64Attr:$code_unit_id,
                        TypeAttrOf<FunctionType>:$signature,
                        DenseI32ArrayAttr:$directions,
@@ -500,7 +481,7 @@ def SimVPIInterfaceMemberDeclOp : SimOp<"vpi_interface_member.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "a callable member of one exact nominal interface type";
+  let summary = "callable member of a nominal interface type";
   let arguments = (ins SymbolNameAttr:$sym_name,
                        FlatSymbolRefAttr:$interface_type, StrAttr:$name,
                        SimEntryKind:$member_kind,
@@ -515,7 +496,7 @@ def SimVPIInterfaceInstanceBindingOp : SimOp<"vpi_interface_instance.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact nominal type of an elaborated interface instance";
+  let summary = "nominal type of an elaborated interface instance";
   let arguments = (ins I64Attr:$scope_id, FlatSymbolRefAttr:$interface_type);
   let assemblyFormat = "$scope_id `to` $interface_type attr-dict";
   let hasVerifier = 1;
@@ -525,14 +506,14 @@ def SimVPIInterfaceCallDispatchOp : SimOp<"vpi_interface_call.dispatch", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "source identity and visibility contract of an indirect interface call";
+  let summary = "source identity and visibility of an indirect interface call";
   let description = [{
-    Identifies the exact nominal member independently of its executable target
-    set. Access is 0 for an unrestricted interface, 1 for a modport import, and
-    2 for a modport export. All elaborated instances of the exact nominal
+    Identifies the nominal interface member independently of its executable
+    target set. `access` is 0 for an unrestricted interface, 1 for a modport
+    import, and 2 for a modport export. All elaborated instances of the
     interface type participate, including instances under another top module
-    (IEEE 1800 25.9). Empty target sets remain explicit contracts. Implementations are derived only
-    from declaration-owned interface membership and exports.
+    (IEEE 1800-2023 25.9). Implementations come only from declaration-owned
+    interface membership and exports.
   }];
   let arguments = (ins FlatSymbolRefAttr:$call,
                        FlatSymbolRefAttr:$member,
@@ -541,14 +522,14 @@ def SimVPIInterfaceCallDispatchOp : SimOp<"vpi_interface_call.dispatch", [
   let hasVerifier = 1;
 }
 
-// A class dispatch domain is symbolic inventory, not an unchecked list of
+// A class dispatch domain is symbolic metadata, not an unchecked list of
 // target function IDs. The image encoder derives compatible implementations
 // from the same class-dispatch analysis used by executable lowering.
 def SimVPIClassCallDispatchOp : SimOp<"vpi_class_call_dispatch", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact receiver type and method of a reflected virtual call";
+  let summary = "receiver type and method of a reflected virtual call";
   let arguments = (ins FlatSymbolRefAttr:$call,
                        TypeAttrOf<SimClassHandleType>:$receiver_type,
                        FlatSymbolRefAttr:$method);
@@ -558,12 +539,12 @@ def SimVPIClassCallDispatchOp : SimOp<"vpi_class_call_dispatch", [
 def SimVPIThreadOriginBindingOp : SimOp<"vpi_thread_origin_binding", [
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact source statement of a runtime thread activation";
+  let summary = "source statement that created a runtime thread";
   let description = [{
-    Associates an executable code-unit identity with the source statement that
-    created that thread. This is immutable reflection inventory, independent of
-    statement containment. An outlined internal fork branch can therefore name
-    its original statement without moving that statement from its lexical owner.
+    Associates an executable code unit with the source statement that spawned
+    it, independently of statement containment. An outlined fork branch can
+    therefore point to its original statement without moving it from its
+    lexical owner.
   }];
   let arguments = (ins I64Attr:$code_unit_id, I64Attr:$statement_id);
   let assemblyFormat = "$code_unit_id `origin` $statement_id attr-dict";
@@ -573,11 +554,10 @@ def SimVPIThreadOriginBindingOp : SimOp<"vpi_thread_origin_binding", [
 def SimStatementSiteDeclOp : SimOp<"statement_site.decl", [
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable semantic cbStmt callback site";
+  let summary = "VPI cbStmt callback site";
   let description = [{
-    Names a semantic callback point on a statement. This is not an executable
-    poll or scheduling effect; a later lowering binds the stable site ID to
-    tier-specific fragment and bytecode locations.
+    Names a callback point on a statement. Later lowering binds this ID to
+    native fragment and bytecode locations.
   }];
   let arguments = (ins I64Attr:$id, I64Attr:$statement_id, I32Attr:$phase);
   let assemblyFormat = [{$id `on` $statement_id `phase` $phase attr-dict}];
@@ -588,18 +568,13 @@ def SimVPIStatementRelationDeclOp : SimOp<
     "vpi_statement_relation.decl", [
       MemoryEffects<[MemWrite<SimInventoryResource>]>
     ]> {
-  let summary = "immutable VPI statement-containment relation";
+  let summary = "VPI statement-containment relation";
   let description = [{
-    Records one semantic incoming containment edge for a statement. The source
-    is a stable tagged scope, code-unit, statement, or VPI-anchor inventory ID.
-    Anchor sources retain lexical scopes, such as generate scopes, which do not
-    have an executable `scope.decl`. `mode_mask` uses bit zero for `vpi_handle`
-    and bit one for `vpi_iterate`; when both access modes expose the same
-    semantic child they are merged into one record. `ordinal` is dense
-    independently for each source, selector, and access mode.
-
-    This is static reflection inventory. It does not register callbacks or add
-    work to the scheduler.
+    Records an incoming containment edge for a statement from a scope, code
+    unit, statement, or VPI anchor (such as a generate scope without a
+    `scope.decl`). `mode_mask` uses bit 0 for `vpi_handle` and bit 1 for
+    `vpi_iterate`, merging both modes into one record when they expose the same
+    child. `ordinal` is dense per source, selector, and access mode.
   }];
   let arguments = (ins SimVPIStatementSourceKind:$source_kind,
                        I64Attr:$source_id, I32Attr:$source_vpi_kind,
@@ -615,14 +590,12 @@ def SimVPIRelationDeclOp : SimOp<"vpi_relation.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable general VPI object relation";
+  let summary = "general VPI object relation";
   let description = [{
-    Records one non-containment VPI graph edge between stable logical object
-    identities. Exact endpoint VPI kinds and traversal legality are derived
-    from the referenced declarations and the generated IEEE object model.
-    Each declaration represents one access mode so singular handle edges and
-    dense iterator ordering remain explicit. This metadata never participates
-    in scheduling or executable lowering.
+    Records a non-containment VPI graph edge between logical object identities.
+    Endpoint kinds and traversal legality come from the referenced declarations
+    and the generated IEEE 1800-2023 object model. Each record covers one
+    access mode so singular handle edges and iterator ordering stay explicit.
   }];
   let arguments = (ins SimVPIObjectRefAttr:$source, I32Attr:$selector,
                        SimVPIRelationMode:$mode, I64Attr:$ordinal,
@@ -637,23 +610,19 @@ def SimVPIExpressionDeclOp : SimOp<"vpi_expression.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact typed occurrence in a source RTL expression";
+  let summary = "typed expression occurrence for VPI reflection";
   let description = [{
-    Preserves one computed source occurrence independently of shared declaration
-    leaves. `owner`, `selector`, `mode`, and `ordinal` identify its exact incoming
-    relation slot. This structural ownership is separate from the public Parent
-    relation of a selection. Value occurrences have an exact packed result type;
-    integral Constants also have immutable planes. A source_only Operation
-    or unbounded Constant retains syntax without an elaborated type or value.
-    A temporal operation can also carry source_flags for its syntax and
-    strength. Operation and indexed-select
-    classifications are retained explicitly. A matched_subject with public
-    match-item relations retains the occurrence context of an exact sequence
-    expression, including a borrowed variable or net. These records neither allocate
-    simulation storage nor execute or schedule the expression. Exactly one
-    source context is retained: an instance scope, or a shared definition whose
-    original Parameter default owns this occurrence. The latter never captures
-    an arbitrary effective specialization.
+    Preserves a source expression occurrence independently of shared
+    declaration leaves. `owner`, `selector`, `mode`, and `ordinal` give its
+    incoming relation slot (distinct from a selection's public `Parent`
+    relation). Value occurrences carry a packed result type, and integral
+    constants also carry four-state bit planes; `source_only` operations and
+    unbounded constants retain syntax without an elaborated type or value.
+
+    Temporal operations may carry `source_flags` for syntax and strength. A
+    `matched_subject` retains the occurrence context of a sequence expression
+    with match items. Each expression belongs to either one instance scope or a
+    shared definition whose original parameter default owns it.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
       I32Attr:$vpi_kind, OptionalAttr<I64Attr>:$scope_id,
@@ -679,12 +648,10 @@ def SimVPINetIdentityDeclOp : SimOp<"vpi_net_identity.decl", [
   ]> {
   let summary = "declared net identity sharing a collapsed physical net";
   let description = [{
-    Preserves a distinct source-declared net after executable topology has
-    collapsed it onto `backing_net_id`. The reflection object retains its own
-    name, scope, source type, optional user-defined nettype identity, and fixed
-    properties while value access shares the backing net's state offset. This
-    metadata is immutable and never participates in scheduling or executable
-    lowering.
+    Preserves a distinct source-declared net after net topology collapses it
+    onto `backing_net_id`. The VPI object keeps its own name, scope, source
+    type, optional user-defined nettype, and fixed properties while sharing the
+    backing net's runtime state.
   }];
   let arguments = (ins I64Attr:$id, I64Attr:$backing_net_id,
                        I64Attr:$scope_id, TypeAttr:$type,
@@ -702,38 +669,27 @@ def SimVPIObjectAnchorOp : SimOp<"vpi_object.anchor", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "canonical source identity for a persistent VPI object";
+  let summary = "source identity for a persistent VPI object";
   let description = [{
-    Separates source-language identity from executable descriptor identity.
-    `parent` names another anchor or a canonical class-specialization typespec
-    and preserves exact lexical ownership even when the display hierarchy is
-    ambiguous, as it is for multiple compilation units. A backing maps the
-    anchor onto an existing scope, class, code unit, net, or storage record. A
-    storage-backed package variable keeps its physical value and lexical scope
-    on one public handle. Without a backing, the
-    serializer materializes a static-only reflection object.  Anchors never
-    participate in scheduling or executable lowering. Relation-backed arrays
-    carry either declared `index_ranges` or exact `sparse_indices`; each child
-    carries its coordinates within the immediate parent. Optional
-    `index_dimension_flags` contains one 0/1 unpacked/packed flag per range.
-    `primitive_input_count` preserves the IEEE 37.33 vpiSize value for scalar
-    primitive anchors. `vpi_type` and `immutable_value` preserve the exact
-    source type and elaborated value of static-only objects such as parameters.
-    Effective type parameters retain only `vpi_type`; their resolved data type
-    is not a value and does not allocate immutable value storage. A lexical
-    generic type parameter instead carries `unresolved_type_parameter` and no
-    effective payload; its exact ClassDefn owner supplies source identity.
-    A lexical generic value parameter carries `unresolved_value_parameter` and
-    likewise has no effective type or value. Constant and Operation
-    anchors retain unnamed original-default expression occurrences, with exact
-    parameter/operator ownership and explicit generated expression relations.
-    `unavailable_default` retains the original source text for a present default
-    whose structure is unsupported. It is exclusive with an explicit Expr
-    relation; absence of both denotes no source default.
-    `has_explicit_parameter_range` records whether a value parameter directly
-    declared a packed range, rather than inheriting one from a built-in or
-    typedef type. These attributes remain reflection metadata and never
-    allocate simulation state.
+    Separates source-language VPI identity from executable descriptors.
+    `parent` names another anchor or a class-specialization typespec to keep
+    lexical ownership unambiguous (for example, across multiple compilation
+    units). An optional `backing` maps the anchor to a scope, class, code unit,
+    net, or storage record; without one, the serializer emits a static-only VPI
+    object.
+
+    Relation-backed arrays carry `index_ranges` (with optional 0/1
+    unpacked/packed `index_dimension_flags`) or `sparse_indices`, and children
+    carry their coordinates in `member_indices`. `primitive_input_count` stores
+    the `vpiSize` value for scalar primitives (IEEE 1800-2023 37.35).
+
+    Static-only objects such as parameters carry `vpi_type` and
+    `immutable_value`; effective type parameters carry only `vpi_type`, while
+    unresolved lexical generic parameters carry `unresolved_type_parameter` or
+    `unresolved_value_parameter` without an effective payload.
+    `unavailable_default` preserves source text when a parameter default cannot
+    be represented as an `Expr` relation, and `has_explicit_parameter_range`
+    records whether a value parameter declared its own packed range.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$inventory_id,
                        I32Attr:$vpi_kind, I64Attr:$enclosing_scope_id,
@@ -767,12 +723,11 @@ def SimVPITerminalDriverBindingOp : SimOp<"vpi_terminal_driver.bind", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact published driver state of a scalar primitive output";
+  let summary = "published driver state of a scalar primitive output";
   let description = [{
-    Retains an output occurrence's own delayed driver state independently of
-    the resolved connected net. The optional high driver must be the exact
-    complementary polarity bank of the low driver. This inventory creates no
-    state, and both selectors use the same bit offset within their descriptors.
+    Associates a primitive output terminal with its delayed driver state
+    independently of the resolved net. When present, `high_driver_id` is the
+    complementary polarity bank of `low_driver_id`, sharing `bit_offset`.
   }];
   let arguments = (ins FlatSymbolRefAttr:$terminal, I64Attr:$low_driver_id,
                        OptionalAttr<I64Attr>:$high_driver_id,
@@ -785,12 +740,11 @@ def SimVPIEventBindingOp : SimOp<"vpi_event_binding", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "exact runtime identity of an immutable named-event declaration";
+  let summary = "runtime identity of a named-event declaration";
   let description = [{
-    Associates a source named-event anchor with the event identity used by its
-    executable waits and triggers. This is immutable reflection inventory and
-    does not create an event or schedule work. Mutable event reference cells
-    use their storage binding instead.
+    Associates a source named-event anchor with the runtime event ID used by
+    waits and triggers. Mutable event reference cells use their storage binding
+    instead.
   }];
   let arguments = (ins FlatSymbolRefAttr:$event, I64Attr:$event_id);
   let assemblyFormat = "$event `id` $event_id attr-dict";
@@ -801,16 +755,13 @@ def SimVPIClassMemberDeclOp : SimOp<"vpi_class_member.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable class property declaration and executable binding";
+  let summary = "class property declaration and executable binding";
   let description = [{
-    Separates a lexical or specialized property declaration from its live
-    receiver. `owner` names a class-definition anchor or canonical class
-    typespec; an optional `field` names the exact executable class field. A
-    declaration without a field is lexical: it has an exact concrete source
-    type and a ClassDefn owner, but no executable value or backing. The source ID
-    shares the VPI anchor inventory namespace. A static property names its
-    existing storage or named event; instance properties use the class field's
-    native offset. This operation never allocates executable state.
+    Declares a lexical or specialized class property for VPI independently of a
+    live receiver. `owner` names a class-definition anchor or class typespec;
+    an optional `field` names the executable class field (omitted for lexical
+    generic declarations). Static properties reference their storage or named
+    event, while instance properties use the class field offset.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$scope_id, FlatSymbolRefAttr:$owner,
@@ -830,14 +781,12 @@ def SimVPINettypeDeclOp : SimOp<"vpi_nettype.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable user-defined nettype inventory";
+  let summary = "user-defined nettype declaration for VPI";
   let description = [{
-    Preserves one source `nettype` declaration after semantic IR is erased.
-    `owner` is its exact lexical VPI anchor, `target_type` is the declared data
-    type, `direct_alias` retains only the immediately named nettype declaration,
-    and `resolution_function` names the effective resolver's function anchor.
-    The declaration is cold reflection inventory and never participates in
-    scheduling or executable lowering.
+    Preserves a source `nettype` declaration after semantic IR is lowered.
+    `owner` is its lexical VPI anchor, `target_type` is the declared data type,
+    `direct_alias` names an immediately aliased nettype declaration, and
+    `resolution_function` names the resolver's function anchor.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$scope_id, FlatSymbolRefAttr:$owner,
@@ -856,13 +805,11 @@ def SimVPIBoxTypeDeclOp : SimOp<"vpi_box_type.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable exact source type and storage layout for boxed values";
+  let summary = "source type and storage layout for boxed VPI values";
   let description = [{
-    A positive stable ID binds a boxed runtime value to its exact source
-    semantics and normalized element storage type. This is a typed descriptor,
-    not a source VPI object. Its semantic and physical DAGs use the ordinary
-    reflection image graphs. No source type may be inferred from the executable
-    element type ID. The declaration survives executable symbol optimization.
+    Maps a positive type ID to the source type semantics and normalized storage
+    layout of a boxed runtime value. This is a reflection type descriptor, not
+    a source VPI object, and survives executable symbol optimization.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        TypeAttr:$value_type,
@@ -875,25 +822,20 @@ def SimVPITypespecDeclOp : SimOp<"vpi_typespec.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable named VPI typespec inventory";
+  let summary = "named VPI typespec declaration";
   let description = [{
     Preserves a source typespec as a resolvable symbol after semantic IR is
-    erased. For typedefs and anonymous enums, `owner` is the exact source VPI
-    anchor, or `statement_scope_id` names the exact procedural statement scope.
-    Exactly one owner is present. Unlike `scope_id`, neither collapses lexical package,
-    compilation-unit, class, subroutine, property, or sequence scopes. An
-    interface typespec uses its enclosing persistent anchor as an image
-    namespace because IEEE 1800 exposes it through `vpiTypespec`, not an owner
-    traversal. A builtin class typespec represents the alias-free process,
-    semaphore, or mailbox specialization and is owned by the source standard
-    package; it has no class definition or executable class descriptor.
-    A canonical mailbox specialization can preserve its normalized element
-    storage type in `message_type`. It supplies exact immutable layout for VPI
-    message snapshots and does not change the mailbox's own handle storage.
-    `target_type` retains the complete canonical source shape,
-    optional interface/modport identity, and ordered typedef-alias layers. The
-    declaration is reflection inventory only and never participates in
-    executable type conversion or scheduling.
+    lowered. Typedefs and anonymous enums specify either a VPI anchor `owner`
+    or a procedural `statement_scope_id` without collapsing lexical scopes.
+    Interface typespecs use their enclosing persistent anchor because
+    IEEE 1800-2023 exposes them through `vpiTypespec` rather than owner
+    traversal.
+
+    Built-in class typespecs (`process`, `semaphore`, `mailbox`) are owned by
+    the standard package and have no executable class descriptor; mailbox
+    specializations may also record `message_type` for VPI message snapshots.
+    `target_type` stores the source shape, optional interface/modport identity,
+    and typedef alias layers.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id,
                        I64Attr:$scope_id, OptionalAttr<FlatSymbolRefAttr>:$owner,
@@ -921,12 +863,11 @@ def SimVPILexicalClassTypespecDeclOp
   let summary =
       "source class type construct without an effective specialization";
   let description = [{
-    Represents the lexical class type in an extends clause (IEEE 37.32 details
-    1-3). `owner` is the class in which the construct occurs; `definition` names
-    the referenced lexical class declaration. The typespec has no executable
-    class identity, semantic type root, member inventory, or specialization
-    iteration membership. Omitted actuals are represented by default parameter
-    assignments; unsupported explicit actuals retain their source syntax.
+    Represents the lexical class type in an `extends` clause (IEEE 1800-2023
+    37.32). `owner` is the class containing the clause and `definition` names
+    the referenced class declaration. It has no executable class identity or
+    specialization membership; omitted actuals use default parameter
+    assignments, and unsupported explicit actuals keep their source syntax.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id, I64Attr:$scope_id,
       FlatSymbolRefAttr:$owner, FlatSymbolRefAttr:$definition,
@@ -942,7 +883,7 @@ def SimVPIClassExtendsDeclOp
     : SimOp<"vpi_class_extends.decl",
             [Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
              MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
-  let summary = "immutable source class extends occurrence";
+  let summary = "source class extends occurrence";
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id, I64Attr:$scope_id,
       FlatSymbolRefAttr:$owner, OptionalAttr<FlatSymbolRefAttr>:$base_typespec,
       OptionalAttr<StrAttr>:$unavailable_base,
@@ -957,15 +898,14 @@ def SimVPIClassParameterAssignDeclOp
     : SimOp<"vpi_class_parameter_assign.decl",
             [Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
              MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
-  let summary = "source class parameter assignment with exact RHS provenance";
+  let summary = "source class parameter assignment with RHS expression";
   let description = [{
-    The Lhs is a parameter of the lexical class named by `owner`'s definition.
-    An explicit `rhs` names its exact source expression or type. An explicit
-    unsupported RHS retains `unavailable_rhs`; with neither attribute, Rhs
-    shares the formal declaration's original Expr. `is_named` preserves named
-    syntax, including an empty named actual selecting the original default.
-    No assignment substitutes an elaborated value. The ordinal is dense in
-    declaration order among non-local parameters.
+    Records an assignment to a parameter of the lexical class named by
+    `owner`'s definition. `rhs` names an explicit source expression or type,
+    `unavailable_rhs` keeps source text for an unsupported RHS, and omitting
+    both shares the formal declaration's original default `Expr`. `is_named`
+    records named actual syntax, and `ordinal` is dense across non-local
+    parameters in declaration order.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id, I64Attr:$scope_id,
       FlatSymbolRefAttr:$owner, FlatSymbolRefAttr:$parameter, I64Attr:$ordinal,
@@ -984,13 +924,12 @@ def SimVPIUnresolvedTypeAliasDeclOp
              MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
   let summary = "lexical typedef of an unresolved class type parameter";
   let description = [{
-    Preserves a distinct named typespec identity when its underlying type
-    parameter has no effective type (IEEE 1800 37.25 details 6 and 11).
-    The exact target is an unresolved type parameter in the same lexical class,
-    or a preceding alias of such a parameter. The object has public kind
-    TypeParameter, but is a typedef, not a parameter declaration: it has no
-    effective semantic root, value, default expression, or Parameter inventory
-    membership. Concrete typedefs continue to use vpi_typespec.decl.
+    Preserves a distinct named typespec when its underlying type parameter has
+    no effective type (IEEE 1800-2023 37.25). `target` is an unresolved type
+    parameter in the same lexical class or an earlier alias of one. It exposes
+    public kind `TypeParameter` without an effective type, value, default
+    expression, or `Parameter` iteration membership. Concrete typedefs use
+    `vpi_typespec.decl`.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$id, I64Attr:$scope_id,
       FlatSymbolRefAttr:$owner, FlatSymbolRefAttr:$target,
@@ -1006,15 +945,13 @@ def SimVPIEnumConstDeclOp : SimOp<"vpi_enum_const.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable VPI enum-constant inventory";
+  let summary = "VPI enum-constant declaration";
   let description = [{
     Preserves one enum member in declaration order after semantic IR is
-    erased. `enum_typespec` is an exact symbol relation to the owning enum
-    typespec, so escaped names and identically named compilation-unit enums
-    cannot collide. `value` retains the source four-state constant spelling;
-    `immutable_value` retains its typed packed planes for value queries. Legacy
-    declarations without a typed value retain metadata only. This declaration
-    never participates in execution or scheduling.
+    lowered. `enum_typespec` links to the owning enum typespec so escaped names
+    and same-named compilation-unit enums do not collide. `value` holds the
+    four-state constant spelling and optional `immutable_value` holds packed
+    bit planes for value queries.
   }];
   let arguments = (ins I64Attr:$id, I64Attr:$ordinal,
                        FlatSymbolRefAttr:$enum_typespec,
@@ -1030,7 +967,14 @@ def SimVPIEnumConstDeclOp : SimOp<"vpi_enum_const.decl", [
 def SimStorageDeclOp : SimOp<"storage.decl", [
     SimDesignLevel, MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable mutable-storage descriptor";
+  let summary = "mutable variable storage descriptor";
+  let description = [{
+    Declares a static or automatic variable storage slot inside a
+    `simulation.design` with its enclosing `scope_id`, element `type`, and
+    lifetime. Code units access design storage slots through
+    `simulation.context.storage` (procedural locals allocated directly in a
+    function use `simulation.ref.alloc`).
+  }];
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id, TypeAttr:$type,
                        SimLifetime:$lifetime,
                        OptionalAttr<StrAttr>:$hierarchical_name,
@@ -1047,15 +991,14 @@ def SimNetDeclOp : SimOp<"net.decl", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable resolved-net descriptor";
+  let summary = "resolved-net descriptor";
   let description = [{
-    Declares the immutable metadata for a resolved net. `propagation_delays`
-    contains either one uniform rise/fall/third-delay triple or one triple per
-    packed bit. An all--1 per-bit triple denotes an immediate bit. For a
-    `trireg`, the third value is charge decay rather than turn-off, and -1 in
-    that slot denotes indefinite charge retention. `charge_strength` records
-    the Figure 28-2 small/medium/large strength of stored charge and is present
-    only on declared `trireg` storage.
+    Declares metadata for a resolved net. `propagation_delays` holds either one
+    uniform `(rise, fall, turn-off)` triple or one triple per packed bit, where
+    a triple of `(-1, -1, -1)` denotes an immediate bit. For a `trireg`, the
+    third value is charge decay time (`-1` for indefinite retention) and
+    `charge_strength` records the small/medium/large stored charge strength
+    (IEEE 1800-2023 Figure 28-2).
   }];
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id, TypeAttr:$type,
                        SimLifetime:$lifetime,
@@ -1078,7 +1021,7 @@ def SimNetConnectDeclOp : SimOp<"net.connect.decl", [
     SimDesignLevel,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "canonical static bitwise net equivalence run";
+  let summary = "static bitwise net equivalence run";
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id,
                        I64Attr:$lhs_net_id, I64Attr:$lhs_offset,
                        I64Attr:$rhs_net_id, I64Attr:$rhs_offset,
@@ -1225,11 +1168,10 @@ def SimCovergroupDeclOp : SimOp<"covergroup.decl", [
   ]> {
   let summary = "symbolic reference to an embedded covergroup schema";
   let description = [{
-    Names one functional-coverage type in the module's embedded typed v1
-    coverage database. `schema_type` is the stable type identity from that
-    database; it is not a physical table index. Coverpoints, crosses, bins,
-    options, source provenance, and resolved configurations live only in the
-    database and are deliberately not duplicated as parallel MLIR arrays.
+    Names one functional-coverage type in the module's embedded coverage
+    database. `schema_type` is the type ID in that database; coverpoints,
+    crosses, bins, options, and source locations live in the database rather
+    than as parallel MLIR attributes.
   }];
   let arguments = (ins SymbolNameAttr:$sym_name, I64Attr:$schema_type,
                        OptionalAttr<FlatSymbolRefAttr>:$base,
@@ -1470,25 +1412,20 @@ def SimCovergroupClockEventRegisterOp
                        MemWrite<SimSchedulerResource>,
                        MemWrite<SimProcessResource>]>
       ]> {
-  let summary = "register exact clock-event covergroup sampling";
+  let summary = "register clock-event covergroup sampling";
   let description = [{
-    Registers a compiler-private covergroup sampling observer with the current
-    detached owner process. The first `edges.size()` values are bound primary
-    observers, followed by one encounter-time initial value per primary,
-    `condition_count` bound iff observers, and one bound sample observer. The
-    runtime reevaluates a primary when any of its dependencies is published,
-    compares the complete expression result for a change event, and uses its
-    least-significant bit for an explicit edge. It evaluates an iff observer
-    only after the corresponding primary occurrence.
+    Registers a covergroup sampling observer with the current detached owner
+    process. The first `edges.size()` values are bound primary observers,
+    followed by one encounter-time initial value per primary, `condition_count`
+    bound `iff` observers, and one bound sample observer. The runtime
+    reevaluates a primary when any dependency publishes, compares the full
+    value for change events or the LSB for explicit edges, and evaluates `iff`
+    observers only after their primary matches.
 
-    The runtime invokes the sample observer synchronously for each qualifying
-    atomic publication unless the resolved v1 covergroup schema sets
-    `type_option.strobe`. Strobe registrations retain one trigger per numeric
-    time and evaluate the observer in the Postponed region. Multiple matching
-    clauses in one publication always produce one sample.
-
-    This operation is part of the single mutable v1 runtime ABI. It does not
-    describe or preserve an older execution layout.
+    The sample observer runs synchronously on each qualifying publication
+    unless the covergroup schema sets `type_option.strobe`, in which case it
+    defers one trigger per simulation time to the Postponed region. Multiple
+    matching clauses in one publication produce one sample.
   }];
   let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
@@ -1569,7 +1506,7 @@ def SimCovergroupBlockEventFireOp
           MemRead<SimExternalResource>, MemWrite<SimExternalResource>
         ]>
       ]> {
-  let summary = "fire one exact covergroup block boundary";
+  let summary = "fire a covergroup block boundary event";
   let arguments = (ins SimContextType:$execution_context,
                        Optional<SimClassHandleType>:$receiver,
                        I64Attr:$target_id,
@@ -1580,14 +1517,13 @@ def SimCovergroupBlockEventFireOp
 def SimCoveragePointHitOp : SimOp<"coverage.point_hit", [
     MemoryEffects<[MemWrite<SimCoverageResource>]>
   ]> {
-  let summary = "saturating hit of one inventoried coverage point";
+  let summary = "saturating hit of a coverage point";
   let description = [{
-    Records a semantic execution point by its dense physical counter index:
-    a source line point, or (with `kind` assertion) the success of an
-    assertion statement. Stable
-    point identity and source metadata live in the embedded native coverage
-    schema. The explicit index keeps lowering cheap while the resource effect
-    prevents motion across observed execution boundaries.
+    Records a hit on a coverage point by its dense counter index: either a
+    source line point or (with `kind` set to assertion) an assertion success.
+    Point identity and source metadata live in the embedded coverage schema,
+    while the coverage memory effect prevents motion across observed execution
+    boundaries.
   }];
   let arguments = (ins SimContextType:$execution_context,
                        I1:$enabled,
@@ -1608,12 +1544,11 @@ def SimCoverageKeepaliveOp : SimOp<"coverage.keepalive", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemRead<SimInventoryResource>]>
   ]> {
-  let summary = "retain a function containing an inventoried coverage point";
+  let summary = "retain a function containing a recorded coverage point";
   let description = [{
-    Creates an explicit symbol-use edge from the design inventory to a private
-    function containing an included line-coverage obligation. This prevents
-    later symbol DCE from invalidating the already-built coverage schema. The
-    finalization pass erases the marker after all symbol-pruning passes.
+    Adds a symbol-use edge from the design to a private function containing a
+    line-coverage point so symbol DCE does not invalidate the coverage schema.
+    Finalization removes this marker after symbol pruning completes.
   }];
   let arguments = (ins FlatSymbolRefAttr:$function);
   let assemblyFormat = "$function attr-dict";
@@ -1735,15 +1670,11 @@ def SimCovergroupFormalReadOp : SimOp<"covergroup.formal_read", [
   ]> {
   let summary = "read a constructor formal captured by a covergroup instance";
   let description = [{
-    Projects the value of an input constructor formal, or the retained typed
-    argument reference or current value of a live `ref` constructor formal,
-    from the instance configuration. A typed argument reference preserves the
-    storage binding until each use and can be passed to const-ref helpers. The
-    positive stable ID names a `FunctionalFormal` record in the embedded v1
-    schema; it is not a physical table index.
-    Input strings retain immutable managed values; references load the current
-    typed storage. A reference path may detach its selected element or obtain
-    a managed string snapshot, so reading can allocate and update the heap.
+    Reads an input constructor formal, or the retained reference or current
+    value of a live `ref` constructor formal, from a covergroup instance.
+    `formal_id` identifies a `FunctionalFormal` record in the embedded schema.
+    Input strings yield managed string values; `ref` formals load current
+    storage and may allocate when detaching elements or string snapshots.
   }];
   let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
@@ -1763,23 +1694,17 @@ def SimCovergroupSampleOp : SimOp<"covergroup.sample", [
   ]> {
   let summary = "atomically commit one typed functional-coverage sample";
   let description = [{
-    Carries the once-evaluated results of every sample-phase expression needed
-    by the instance's typed plan. `expression_ids` contains the corresponding
-    stable `FunctionalExpression` identities from the embedded schema in
-    operand order. These are semantic identities, never physical table
-    indices. The runtime resolves the handle's constructor configuration and
-    atomically performs direct-bin matching, transition automata, ignore and
-    illegal precedence, and cross tuple/selector processing.
+    Commits the once-evaluated results of every sample-phase expression for a
+    covergroup instance. `expression_ids` lists the `FunctionalExpression` IDs
+    from the embedded schema in operand order. The runtime applies direct-bin
+    matching, transition automata, ignore/illegal precedence, and cross
+    processing atomically.
 
-    Integral and four-state sampled values remain typed values; predicates are
-    i1 and real coverpoint samples are f64. A string, container, aggregate
-    reference path, class handle, chandle, or event may occur only for the
-    once-evaluated
-    default of a corresponding formal on an overridden sample() method;
-    matching consumes the derived coverpoint and guard results. This
-    batch form ensures that a sampled expression or iff predicate is evaluated
-    once per sampling event even when several bins, transition steps, or
-    crosses consume it.
+    Integral and four-state samples keep their typed values, predicates are
+    `i1`, and real samples are `f64`. Strings, containers, reference paths, and
+    handles appear only as evaluated defaults for an overridden `sample()`
+    method. Batching ensures each sampled expression and `iff` guard runs once
+    per sampling event even when multiple bins or crosses use it.
   }];
   let arguments = (ins SimContextType:$execution_context,
                        SimCovergroupHandleType:$handle,
@@ -2049,7 +1974,7 @@ def SimFunctionalCoverageLoadDbOp
 }
 
 //===----------------------------------------------------------------------===//
-// Managed classes and dispatch inventory
+// Managed classes and dispatch metadata
 //===----------------------------------------------------------------------===//
 
 def SimClassDeclOp : SimOp<"class.decl", [
@@ -2057,7 +1982,14 @@ def SimClassDeclOp : SimOp<"class.decl", [
     Symbol, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimInventoryResource>]>
   ]> {
-  let summary = "immutable managed class and hierarchy descriptor";
+  let summary = "managed class and hierarchy descriptor";
+  let description = [{
+    Declares a SystemVerilog class type inside a `simulation.design`, recording
+    its base class, implemented interface classes, abstract/interface/final
+    flags, and optional constraint template or implicit constructor. Fields and
+    virtual methods are declared separately via `simulation.class.field` and
+    `simulation.class.method`.
+  }];
   let arguments = (ins
     SymbolNameAttr:$sym_name,
     I64Attr:$id,
@@ -2217,14 +2149,13 @@ def SimBoxBindTypeOp : SimOp<"box.bind_type", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimHeapResource>]>
   ]> {
-  let summary = "bind a boxed value's immutable exact source type descriptor";
+  let summary = "bind a boxed value to its source type descriptor";
   let description = [{
-    The typed input is the one-element dynamic-array representation before
-    box.pack erases its element type. The descriptor's normalized value type
-    must match exactly. At runtime, the array must have one element and belong
-    to the executing context. A first binding is immutable; repeating the same
-    binding is permitted and a different binding is rejected. The operation
-    has an explicit heap write effect; box.pack remains a pure identity cast.
+    Binds the one-element dynamic array (before `box.pack` erases its element
+    type) to its source type descriptor, whose normalized value type must
+    match. At runtime the array must have one element and belong to the active
+    context; repeating the same binding is allowed, while a conflicting binding
+    is rejected.
   }];
   let arguments = (ins SimDynamicArrayType:$input,
                        FlatSymbolRefAttr:$descriptor);
@@ -2694,10 +2625,10 @@ def SimRandomNextOp : SimOp<"random.next", [
 def SimLegacyRandomOp : SimOp<"random.legacy", [
     MemoryEffects<[MemRead<SimRNGResource>, MemWrite<SimRNGResource>]>
   ]> {
-  let summary = "draw the next IEEE Annex N $random value";
+  let summary = "draw the next IEEE 1800-2023 Annex N $random value";
   let description = [{
-    Draws from the context-global 32-bit legacy `$random` stream. This stream
-    is independent of the process-local `$urandom` state.
+    Draws from the context-global 32-bit `$random` stream, independent of the
+    process-local `$urandom` state.
   }];
   let arguments = (ins SimContextType:$execution_context);
   let results = (outs I32:$result);
@@ -2735,11 +2666,10 @@ def SimRandomDistributionOp : SimOp<"random.distribution", [
   ]> {
   let summary = "draw a normative $dist_* variate from an explicit seed";
   let description = [{
-    `distribution` selects the shape as an `talos_rt_distribution` value.
-    `seed` is the IEEE 1800 Annex N inout state. `next_seed` returns the state
-    after the draw.
-    `first` and `second` carry the distribution's parameters in source order;
-    distributions taking a single parameter ignore `second`.
+    `distribution` selects the shape as a `talos_rt_distribution` value.
+    `seed` is the IEEE 1800-2023 Annex N `inout` state and `next_seed` returns
+    the updated state. `first` and `second` carry the distribution parameters
+    in source order; single-parameter distributions ignore `second`.
   }];
   let arguments = (ins SimContextType:$execution_context, SimRandomDistributionAttr:$distribution,
                        I32:$seed, I32:$first, I32:$second);
@@ -2751,14 +2681,14 @@ def SimStochasticQueueOp : SimOp<"stochastic_queue", [
                    MemWrite<SimStochasticQueueResource>,
                    MemRead<SimSchedulerResource>]>
   ]> {
-  let summary = "execute one IEEE 1800 20.16 queue operation";
+  let summary = "execute an IEEE 1800-2023 20.15 stochastic queue operation";
   let description = [{
     `action` selects initialize, add, remove, full, or exam. The three inputs
-    are exact 32-bit four-state values. Two 64-bit four-state results carry
-    remove's job/information pair, full's Boolean result, or exam's statistic;
-    unused results are X. `unit_scale` is the number of design-precision ticks
-    per calling-scope time unit and governs time-statistic rounding. `status`
-    is the queue-operation status from Table 20-11, not a runtime ABI status.
+    are 32-bit four-state values; two 64-bit four-state results return remove's
+    job/information pair, full's boolean result, or exam's statistic (unused
+    results are `X`). `unit_scale` is the number of design-precision ticks per
+    calling-scope time unit and controls time-statistic rounding. `status` is
+    the IEEE 1800-2023 Table 20-11 queue status, not a runtime ABI status.
   }];
   let arguments = (ins SimContextType:$execution_context, SimStochasticQueueActionAttr:$action,
                        SimLogicType:$id, SimLogicType:$first,
@@ -2806,11 +2736,10 @@ def SimRandomSolveWideOp : SimOp<"random.solve_wide", [
   ]> {
   let summary = "execute an arbitrary-width residual random constraint plan";
   let description = [{
-    This is the arbitrary-width counterpart of `random.solve`.  Packed values
-    stay as ordinary signless integers in Simulation IR; backend lowerings
-    expose them to the runtime through a canonical little-endian array of
-    64-bit words.  The flat-word ABI contains no host-only integer or pointer
-    representation and is suitable for WebAssembly linear memory.
+    Arbitrary-width counterpart of `random.solve`. Packed values stay signless
+    integers in simulation IR; backend lowering passes them to the runtime as a
+    little-endian array of 64-bit words, keeping the ABI independent of host
+    pointer and integer representations (including WebAssembly).
   }];
   let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
@@ -2830,16 +2759,14 @@ def SimRandomFunctionStageOp : SimOp<"random.function_stage", [
   ]> {
   let summary = "sample one tentative constraint-function argument stage";
   let description = [{
-    Executes one priority stage of a version-2 exact compiled plan. The caller
-    evaluates newly ready pure functions in ordinary Simulation IR, replaces
+    Executes one priority stage of a compiled multi-stage constraint plan. The
+    caller evaluates newly ready pure functions in simulation IR, substitutes
     their return-value captures, and resumes with the returned assignment,
-    remaining mask and RNG. Fields are published only after success and
-    complete are both true; RNG draws consumed by earlier stages are published
-    on completion or on a later stage failure so consecutive calls remain
-    independent (IEEE 1800-2023 18.5.11, 18.14). A zero remaining mask can
-    still precede a final function-result check. Values use the same flat-word
-    runtime ABI as random.solve_wide, including arbitrary-width selected
-    argument paths.
+    remaining mask, and RNG state. Fields are published only once both
+    `success` and `complete` are true; consumed RNG draws are published on
+    completion or later-stage failure so consecutive calls remain independent
+    (IEEE 1800-2023 18.5.11, 18.14). Values use the same flat-word ABI as
+    `random.solve_wide`.
   }];
   let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
@@ -2859,15 +2786,14 @@ def SimRandomCycleSampleOp : SimOp<"random.cycle_sample", [
                    MemWrite<SimHeapResource>]>,
     AllTypesMatch<["start", "mutable_mask", "assignment"]>
   ]> {
-  let summary = "sample one cyclic field from its exact legal domain";
+  let summary = "sample a cyclic field from its legal domain";
   let description = [{
-    Specializes a compiler Z3 plan, projects away later random fields, and
-    permutes dense legal ranks for the indicated at-most-32-bit field. Only
+    Specializes a compiled Z3 plan, projects away later random fields, and
+    permutes dense legal ranks for the indicated field (at most 32 bits). Only
     that field changes in `assignment`. `domain` is an opaque managed string
-    containing the exact canonical projected relation. A changed relation
-    restarts the cycle. Returned histories and RNG are tentative; the caller
-    publishes them after the entire randomization succeeds. Soft preferences
-    and explicit ordering of ordinary fields belong to the subsequent solve.
+    holding the projected relation; a changed relation restarts the cycle.
+    Returned histories and RNG state are tentative until the whole
+    randomization succeeds.
   }];
   let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,
@@ -2885,10 +2811,9 @@ def SimRandomRealToRankOp : SimOp<"random.real_to_rank", [Pure]> {
   let summary = "encode a finite IEEE value as its signed numeric coordinate";
   let description = [{
     Binary32 values use 279 coordinate bits and binary64 values use 2100 bits.
-    Finite values retain their exact canonical coordinate and both signed zero
-    encodings. A NaN or infinity produces a zero coordinate and false `finite`,
-    allowing source lowering to retain a separate frozen IEEE payload. This
-    operation does not consume any random state.
+    Finite values keep their numeric coordinate and both signed zero encodings;
+    NaN and infinity produce a zero coordinate with `finite = false` so
+    lowering can retain the original IEEE payload. Consumes no random state.
   }];
   let arguments = (ins AnyFloat:$value);
   let results = (outs AnySignlessInteger:$rank, I1:$finite);
@@ -4083,6 +4008,13 @@ def SimFuncOp : SimOp<"func", [
     RecursiveMemoryEffects
   ]> {
   let summary = "isolated multi-block simulation code unit";
+  let description = [{
+    Represents a SystemVerilog process, continuous assignment, task, or
+    zero-time function inside a `simulation.design`. `entry_kind` identifies
+    the procedure kind, `home_region` sets its IEEE 1800-2023 4.4 scheduling
+    region, and `domain` distinguishes design processes from reactive program
+    processes.
+  }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                        TypeAttrOf<FunctionType>:$function_type,
                        SimEntryKind:$entry_kind,
@@ -4141,6 +4073,11 @@ def SimCallOp : SimOp<"call", [
   ]>
 ]> {
   let summary = "direct call to a sibling zero-time simulation function";
+  let description = [{
+    Synchronously invokes a sibling `simulation.func` within the same design
+    without suspending the active process. Procedures that can suspend use
+    `simulation.task.call` instead.
+  }];
   let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$operands,
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs);
@@ -4292,7 +4229,7 @@ def SimDPICallOp : SimOp<"dpi.call", [
 //===----------------------------------------------------------------------===//
 
 def SimBytesConstantOp : SimOp<"bytes.constant", [Pure, ConstantLike]> {
-  let summary = "immutable literal bytes preserved from source";
+  let summary = "literal bytes preserved from source";
   let arguments = (ins StrAttr:$value);
   let results = (outs SimBytesType:$result);
   let assemblyFormat = "$value attr-dict";
@@ -4361,10 +4298,9 @@ def SimProgramExitOp : SimOp<"program.exit", [
 ]> {
   let summary = "terminate the current program instance";
   let description = [{
-    Implements IEEE 1800 24.7 `$exit`. The runtime identifies the
-    program instance from the current logical process, terminates every
-    process in that instance, and finishes the simulation only after every
-    program instance has completed.
+    Implements `$exit` (IEEE 1800-2023 24.7). Identifies the program instance
+    from the current process, terminates all processes in that instance, and
+    finishes the simulation once all program instances complete.
   }];
   let arguments = (ins SimContextType:$execution_context);
   let assemblyFormat = "$execution_context attr-dict";
@@ -4399,13 +4335,12 @@ def SimSupplyControlOp : SimOp<"supply.control", [
 ]> {
   let summary = "control an elaborated UPF root supply by dynamic handle name";
   let description = [{
-    IEEE 1801 11.2.3.3.4-.6: changes the root supply immediately and returns
-    success. State uses the public upfSupplyStateE encoding: OFF = 0,
-    FULL_ON = 1, PARTIAL_ON = 2. Other values, invalid voltages, and protected
-    or unknown names record a simulation error and return false without a
-    write. OFF writes zero volts. UPF elaboration replaces this operation
-    with effectful simulation storage accesses and validated name dispatch
-    before target lowering; constant state/name checks can then fold away.
+    IEEE 1801-2018 11.2.3.3.4--11.2.3.3.6: changes a root supply immediately
+    and returns success. `state` uses `upfSupplyStateE` (`OFF = 0`,
+    `FULL_ON = 1`, `PARTIAL_ON = 2`); `OFF` writes zero volts. Invalid states,
+    invalid voltages, and protected or unknown names record a simulation error
+    and return false. UPF elaboration lowers this op to validated dispatch and
+    storage updates before target lowering.
   }];
   let arguments = (ins SimContextType:$execution_context, SimStringType:$name,
                        F64:$voltage, I32:$state);
@@ -4437,14 +4372,13 @@ def SimSupplyReadOp : SimOp<"supply.read", [
 ]> {
   let summary = "read an elaborated UPF supply by dynamic handle name";
   let description = [{
-    IEEE 1801 11.2.3.2.6: sample the current state/voltage pair, including
-    computed roots protected from HDL writes. The result uses the private root
-    layout: state in bits [1:0], signed32 microvolt bits in [33:2], other bits
-    zero. Package UPF converts it to the public upfSupplyTypeT layout (11.2.4).
-    An invalid name records a runtime error and returns UNDETERMINED,0.
-    UPF elaboration expands dispatch and reads before target lowering. Error
-    effects keep discarded invalid queries observable and reads ordered with
-    supply control writes.
+    IEEE 1801-2018 11.2.3.2.6: samples the current state and voltage pair,
+    including computed roots protected from HDL writes. The result packs state
+    in bits `[1:0]` and signed 32-bit microvolts in bits `[33:2]` (other bits
+    zero), which package `UPF` converts to `upfSupplyTypeT` (IEEE 1801-2018
+    11.2.4). An invalid name records a runtime error and returns
+    `UNDETERMINED, 0`. UPF elaboration lowers dispatch and reads before target
+    lowering.
   }];
   let arguments = (ins SimContextType:$execution_context, SimStringType:$name);
   let results = (outs I64:$value);
@@ -4481,15 +4415,15 @@ def SimPublicationBatchBeginOp
     : SimPublicationBatchOp<"publication.batch_begin"> {
   let summary = "begin executing one statement as one event";
   let description = [{
-    Brackets, with `sim.publication.batch_end`, a statement that the process
-    executes as one event (IEEE 1800 4.7): in between there is no time
-    control and no operation that may observe signal values or run another
+    Brackets, with `simulation.publication.batch_end`, a statement that the
+    process executes as one event (IEEE 1800-2023 4.7): in between there is no
+    time control and no operation that may observe signal values or run another
     process. The runtime may then deliver the update events of the stores in
     between together, with the OR of every store's change and edge masks. That
-    wakes exactly the waiters that per-store publication wakes (9.4.2); while
-    any observer of individual occurrences exists each store still publishes
-    immediately. Batches nest. Merging never changes semantics, so a backend
-    may drop both operations.
+    wakes the same waiters as per-store publication (IEEE 1800-2023 9.4.2);
+    while any observer of individual occurrences exists each store still
+    publishes immediately. Batches nest. Merging never changes semantics, so a
+    backend may drop both operations.
   }];
 }
 
@@ -4502,7 +4436,7 @@ def SimProgramOwnedOp : SimOp<"program.owned", [
 ]> {
   let summary = "test whether the executing thread belongs to a program";
   let description = [{
-    IEEE 1800 24.7: true when the executing thread, or the thread it
+    IEEE 1800-2023 24.7: true when the executing thread, or the thread it
     descends from, originates in an initial procedure of a program block.
     `$exit` terminates that program; any other thread ignores it.
   }];
@@ -5224,13 +5158,12 @@ def SimVPIFrameCheckpointOp
 def SimVPICallObservationOp : SimOp<"vpi.call.observation", [
     MemoryEffects<[MemWrite<SimProcessResource>]>
   ]> {
-  let summary = "retain exact source frame borrows across a synchronous call";
+  let summary = "retain source frame borrows across a synchronous call";
   let description = [{
-    This temporary source-lowering inventory immediately follows one exact
-    synchronous call. Its references are the observations active at that call
-    occurrence. Exceptional-return propagation consumes it to place an
-    observation_end on each actual abnormal exit; normal paths retain their
-    frame.leave endpoints. It must disappear before backend lowering.
+    Temporary marker emitted immediately after a synchronous call to list the
+    active frame observation borrows at that site. Exceptional-return lowering
+    consumes it to place `vpi.frame.observation_end` on abnormal exits and
+    erases it before backend lowering.
   }];
   let arguments = (ins Arg<Variadic<SimRefType>,
       "active frame observation", [MemRead<SimProcessResource>]>:$observed,
@@ -6049,6 +5982,11 @@ def SimRefLoadOp : SimOp<"ref.load", [
     SimRefElementMatches<"reference", "result">
   ]> {
   let summary = "load a value through a variable reference";
+  let description = [{
+    Reads the current value stored at `reference`, which may point to static
+    design storage, a local allocation, or a view produced by `ref.extract`,
+    `ref.subelement`, or `ref.array_element`.
+  }];
   let arguments = (ins Arg<SimRefType, "", [MemRead<SimStorageResource>]>:$reference);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$reference attr-dict `:` qualified(type($reference)) `->` type($result)";
@@ -6062,6 +6000,11 @@ def SimRefStoreOp : SimOp<"ref.store", [
     SimRefElementMatches<"reference", "value">
   ]> {
   let summary = "perform a blocking store through a variable reference";
+  let description = [{
+    Writes `value` immediately to `reference` and publishes change events to
+    any waiters watching the affected storage. Nonblocking assignments use
+    `simulation.nba.enqueue` instead.
+  }];
   let arguments = (ins AnyType:$value,
                        Arg<SimRefType, "", [MemWrite<SimStorageResource>]>:$reference);
   let assemblyFormat = "$value `to` $reference attr-dict `:` type($value) `,` qualified(type($reference))";
@@ -6147,7 +6090,7 @@ def SimReleaseOverrideOp : SimOp<"release_override", [
 }
 
 def SimNetExtractOp : SimOp<"net.extract", [Pure, ViewLikeOpInterface]> {
-  let summary = "constant packed, exact aggregate-element or array-part view into a built-in net";
+  let summary = "constant packed, aggregate-element, or array-part view into a built-in net";
   let arguments = (ins SimNetType:$input, I64Attr:$low_bit);
   let results = (outs SimNetType:$result);
   let assemblyFormat = "$input `from` $low_bit attr-dict `:` qualified(type($input)) `->` qualified(type($result))";
@@ -6253,7 +6196,7 @@ def SimNetCountDriversOp : SimOp<"net.count_drivers", [
   ]> {
   let summary = "count active scalar-net driver contributions";
   let description = [{
-    Implements the state query underlying IEEE 1800 Annex D.2. The net
+    Implements the state query underlying IEEE 1800-2023 Annex D.2. The net
     operand must denote one scalar net bit. Results report whether that bit is
     forced, followed by the counts of non-Z drivers in total, 0, 1, and x
     states. Collapsed net components and paired conditional-primitive strength
@@ -6294,6 +6237,10 @@ def SimDriverDriveOp : SimOp<"driver.drive", [
     SimDriverElementMatches<"driver", "value">
   ]> {
   let summary = "update one driver contribution and resolve its net";
+  let description = [{
+    Writes `value` to `driver`, resolves the owning net from all active driver
+    contributions, and publishes update events if the resolved value changes.
+  }];
   let arguments = (ins SimDriverType:$driver, AnyType:$value);
   let assemblyFormat = "$driver `=` $value prop-dict attr-dict `:` qualified(type($driver)) `,` type($value)";
 }
@@ -6976,10 +6923,10 @@ def SimLogicDynInsertOp
     : SimOp<"logic.dyn_insert", [Pure, AllTypesMatch<["input", "result"]>]> {
   let summary = "dynamically replace a four-state packed slice";
   let description = [{
-    The low-bit index follows the same signed two's-complement normalization
-    contract as `logic.dyn_extract`. An unknown or wholly out-of-range index
-    leaves the input unchanged. A partially overlapping replacement updates
-    only the in-range input bits.
+    The low-bit index follows the same signed two's-complement normalization as
+    `logic.dyn_extract`. An unknown or wholly out-of-range index leaves the
+    input unchanged. A partially overlapping replacement updates only the
+    in-range input bits.
   }];
   let arguments = (ins SimLogicType:$input, SimLogicType:$replacement,
                         AnyType:$low_bit);
@@ -6996,10 +6943,10 @@ def SimBitsDynInsertOp
     : SimOp<"bits.dyn_insert", [Pure, AllTypesMatch<["input", "result"]>]> {
   let summary = "dynamically replace a two-state packed slice";
   let description = [{
-    The low-bit index follows the same signed two's-complement normalization
-    contract as `bits.dyn_extract`. An unknown or wholly out-of-range index
-    leaves the input unchanged. A partially overlapping replacement updates
-    only the in-range input bits.
+    The low-bit index follows the same signed two's-complement normalization as
+    `bits.dyn_extract`. An unknown or wholly out-of-range index leaves the
+    input unchanged. A partially overlapping replacement updates only the
+    in-range input bits.
   }];
   let arguments = (ins AnyInteger:$input, AnyInteger:$replacement,
                         AnyType:$low_bit);
@@ -7605,22 +7552,18 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
-  let summary = "suspend on an exact set of frozen clock occurrences";
+  let summary = "suspend on a set of clock occurrences";
   let description = [{
-    The first `edges.size()` values are direct signal clock primaries. They are
-    followed by `condition_count` optional iff handles and then successor
-    operands. `condition_indices` contains -1 or the condition index for every
-    primary. At most 64 primaries are accepted. The runtime groups all matched
-    primaries from one exact scheduler publication wave into an occurrence
-    mask without coalescing repeated occurrences in that wave.
-    The optional `slot_final` marker is reserved for Clause 31 coordinators
-    whose simultaneous-event decision needs every producer region at the
-    current numeric simulation time. It changes scheduler admission only; the
-    occurrence ABI and queue representation remain identical.
-    The optional `repeat_event` marker makes this the wait of a repeat event
-    control (IEEE 1800-2023 9.4.5) in an ordinary process instead of a
-    coordinator's. It resumes in the process's home region, and the process
-    consumes the occurrences recorded meanwhile to count each one.
+    The first `edges.size()` values are direct signal clock primaries, followed
+    by `condition_count` optional `iff` handles and then successor operands.
+    `condition_indices` holds `-1` or the condition index for each primary (at
+    most 64 primaries). Matched primaries from one publication wave are grouped
+    into an occurrence mask without coalescing repeated occurrences.
+
+    `slot_final` defers admission for Clause 31 coordinators that inspect all
+    producer regions at the current simulation time. `repeat_event` marks a
+    repeat event control (IEEE 1800-2023 9.4.5) in an ordinary process so it
+    resumes in its home region and counts each recorded occurrence.
   }];
   let arguments = (ins Variadic<AnyType>:$values,
                        I32Attr:$condition_count,
@@ -7685,13 +7628,11 @@ def SimSuspendMailboxOp : SimSuspendOp<"suspend.mailbox", (
     ins SimMailboxType:$mailbox, SimMailboxWaitKind:$kind)> {
   let summary = "suspend until a mailbox can complete a blocking operation";
   let description = [{
-    Suspends on the mailbox's not-empty (`not_empty` for a get, `peek` for a
-    peek) or not-full predicate. Waiters are served in FIFO order: the message
-    or the room a waiter resumes for is kept for the next try operation on the
-    mailbox, which the continuation must run first (IEEE 1800-2023 15.4.5).
-    The mailbox
-    must also be passed to the continuation, which keeps the managed handle in
-    the canonical process frame and therefore rooted while the process waits.
+    Suspends on the mailbox's not-empty (`not_empty` for get, `peek` for peek)
+    or not-full predicate. Waiters resume in FIFO order, reserving the message
+    or slot for the continuation's leading try operation (IEEE 1800-2023
+    15.4.5). The mailbox handle must also be passed to the continuation so it
+    stays rooted in the process frame while waiting.
   }];
   let assemblyFormat = [{$mailbox $kind `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?

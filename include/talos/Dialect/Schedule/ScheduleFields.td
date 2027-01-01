@@ -316,8 +316,8 @@ def EvalUnknownWriteRange : ScheduleField<"EvalUnknownWriteRange", "schedule.eva
 // canonical access. It includes padding and neighboring bytes of its window.
 def EvalStateAccessBytes : ScheduleField<"EvalStateAccessBytes", "schedule.eval.state_access_bytes",
     "::mlir::DenseI64ArrayAttr">;
-// Immutable source ownership projected into lowering. Entries contain logical
-// descriptor/root identity, exact canonical range, captured mask and region.
+// Source ownership projected into lowering: descriptor/root identity, bit
+// range, captured mask, and region.
 def EvalTransactionRoots : ScheduleField<"EvalTransactionRoots", "schedule.eval.transaction_roots",
     "::mlir::ArrayAttr">;
 def EvalUnsupportedCheckpointOwner : ScheduleField<"EvalUnsupportedCheckpointOwner", "schedule.eval.unsupported_checkpoint_owner",

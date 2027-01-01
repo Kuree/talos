@@ -142,9 +142,9 @@ def SimComputeKernelAttr : ScheduleAttr<"ComputeKernel", "kernel"> {
   let genVerifyDecl = 1;
 }
 
-// A physical trigger is independent of process identity.  Descriptor IDs are
-// already canonical within a frozen design, so this tuple distinguishes exact
-// packed ranges and edge senses without duplicating shared downstream cones.
+// A physical trigger is independent of process identity. Descriptor IDs are
+// fixed within a design, so this tuple distinguishes packed ranges and edge
+// senses without duplicating shared downstream cones.
 def SimPhysicalTriggerAttr : ScheduleAttr<"PhysicalTrigger", "physical_trigger"> {
   let parameters = (ins EnumParameter<SimComputeResourceKind>:$resource,
       "uint64_t":$descriptor, "uint64_t":$low, "uint64_t":$width,
@@ -304,7 +304,7 @@ def SimStaticSpecializationAttr
 }
 
 def SimStaticSuperstepAttr : ScheduleAttr<"StaticSuperstep", "static_superstep"> {
-  let summary = "verified-graph fixed-actor clean AOT superstep candidate";
+  let summary = "fixed-actor AOT superstep candidate";
   let parameters = (ins "uint32_t":$version, SimComputeGraphAttr:$sourceGraph,
       "::mlir::ArrayAttr":$actors);
   let assemblyFormat = "`<` struct(params) `>`";

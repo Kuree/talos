@@ -10,12 +10,12 @@ def NativeDialect : Dialect {
   let cppNamespace = "::talos::native";
   let summary = "facts the native code generator carries between its passes";
   let description = [{
-    `native` names the facts that native lowering, scheduling and the driver
-    exchange through the IR: compilation options on the module, partition
-    inventories for separate object emission, coroutine frame layouts and
-    their replay certificates, and per-operation lowering certificates. It
-    has no operations; its attributes annotate operations of other dialects
-    and are consumed before LLVM translation.
+    `native` carries metadata exchanged between native lowering, scheduling,
+    and the driver: compilation options on the module, partition manifests for
+    separate object emission, coroutine frame layouts and replay checkpoints,
+    and per-operation lowering attributes. It has no operations; its attributes
+    annotate operations of other dialects and are consumed before LLVM
+    translation.
   }];
   let useDefaultAttributePrinterParser = 1;
   let hasOperationAttrVerify = 1;
@@ -78,9 +78,8 @@ def NativeDialect : Dialect {
 
     // Coroutine frame a ramp function allocates.
     "::talos::native::FrameAttr":$frame,
-    // Immutable canonical-frame certificate of a function, and the module
-    // inventory of replayable functions. Valid only at the frames boundary,
-    // before derived native specialization.
+    // Frame inputs and checkpoint metadata for replayable functions. Valid
+    // only at the frames boundary, before native specialization.
     "::talos::native::FrameInputsAttr":$frame_inputs,
     "::talos::native::FrameCheckpointAttr":$frame_checkpoint,
 

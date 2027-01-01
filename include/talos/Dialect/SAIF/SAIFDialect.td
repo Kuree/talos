@@ -10,44 +10,19 @@ def SAIFDialect : Dialect {
   let cppNamespace = "::talos::saif";
   let summary = "IEEE 1801-2018 Annex I switching activity interchange";
   let description = [{
-    Ordered, compiler-only data for backward SAIF activity, library forward
-    directives, and RTL forward mappings. A recursive descent importer emits
-    these operations directly. Verification owns record placement, header
-    structure, defaults, and semantic constraints independently of the source
-    parser. Conditions are typed postfix expressions; names retain component
-    and bit-select boundaries after character unescaping.
+    Ordered interchange data for backward SAIF switching activity, library
+    forward directives, and RTL forward mappings (IEEE 1801-2018 Annex I).
+    `talos-translate --import-saif` parses SAIF text into these operations, and
+    the file verifier checks record placement, headers, defaults, and
+    constraints.
 
-    This dialect describes exchange data, not executable power intent.
-    Binding and collection lower into the existing simulation machinery.
-
-    The driver accepts `--saif=activity.saif` to collect source-authored
-    integral signals, fixed packed/unpacked arrays, records and unions.
-    `--saif-input=mapping.saif` optionally selects and renames points using
-    RTL forward mappings, including virtual instance PORT data. Library forward
-    inputs select cell-type state/path conditions, edge splitting and leakage
-    conditions. Backward inputs describe results and cannot configure collection.
-
-    `talos-sim-prepare-saif` resolves names before optimization and stores
-    verified per-bit bindings on the module. Native lowering emits a constant
-    registration table, and the runtime observes actual committed values in
-    both native and bytecode execution. With UPF, these include published
-    corruption, isolation and retention outputs. Residence times T0/T1/TX/TZ
-    are exact femtosecond integers; TC counts only 0-to-1 and 1-to-0 changes,
-    including intermediate changes within one scheduler slot. TB observes
-    independent opposing drivers; IG/IK observe rejected timed pulses. TG
-    estimates excess TC over the complete observation window against a
-    separately settled zero-delay reference of certified combinational
-    processes. It does not identify individual analog glitch pulses.
-    State/path TG estimates are apportioned over measured pre-input TC
-    histograms, with consistent totals and rise/fall budgets. Sequential,
-    external and unsupported process outputs form reference boundaries;
-    user code with side effects is
-    executed by the primary simulation. State/path counts retain the cell state
-    before the causal input transition through scheduled output delivery.
-
-    Aggregate member names are flattened into a signal basename; the last
-    nonnegative array/bit select remains a canonical SAIF index. Ambiguous
-    flattened names are diagnosed rather than silently dropping observations.
+    `talos-sim-prepare-saif` resolves forward directives and binds observed
+    signals before optimization so native and bytecode execution record
+    committed residence times (`T0`/`T1`/`TX`/`TZ`), toggles (`TC`), opposing
+    drivers (`TB`), rejected pulses (`IG`/`IK`), and estimated glitch counts
+    (`TG`). Aggregate member names are flattened with the last nonnegative
+    index kept as the SAIF index; ambiguous flattened names are rejected with an
+    error.
   }];
   let useDefaultAttributePrinterParser = 1;
   let hasOperationAttrVerify = 1;

@@ -47,12 +47,14 @@ def SAIF_HeaderOp : SAIFOp<"header"> {
 }
 
 def SAIF_InstanceOp : SAIFContainer<"instance"> {
+  let summary = "hierarchical or virtual instance scope in a SAIF file";
   let arguments = (ins SAIFPathAttr:$name, OptionalAttr<StrAttr>:$cell,
       DefaultValuedAttr<BoolAttr, "false">:$is_virtual);
   let assemblyFormat = "qualified($name) prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_LibraryOp : SAIFContainer<"library"> {
+  let summary = "library block holding forward cell directives";
   let arguments = (ins StrAttr:$name, OptionalAttr<StrAttr>:$directory);
   let assemblyFormat = "$name prop-dict attr-dict-with-keyword $body";
 }
@@ -64,9 +66,11 @@ def SAIF_CellOp : SAIFContainer<"cell"> {
 }
 
 def SAIF_PortsOp : SAIFContainer<"ports"> {
+  let summary = "group of port switching entries or directives";
   let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 def SAIF_NetsOp : SAIFContainer<"nets"> {
+  let summary = "group of net switching entries or directives";
   let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
@@ -92,10 +96,12 @@ def SAIF_MappingOp : SAIFOp<"mapping"> {
 }
 
 def SAIF_LeakageOp : SAIFContainer<"leakage"> {
+  let summary = "state-dependent leakage activity conditions";
   let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
 }
 
 def SAIF_MetricOp : SAIFOp<"metric"> {
+  let summary = "one SAIF activity counter or residence-time metric";
   let arguments = (ins SAIFMetricKind:$kind, SAIFNumberAttr:$value);
   let assemblyFormat = "$kind qualified($value) attr-dict";
 }

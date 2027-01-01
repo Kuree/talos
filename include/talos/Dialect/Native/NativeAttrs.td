@@ -18,7 +18,7 @@ def NativePartitionAttr : NativeAttr<"Partition", "partition"> {
     `members` are the symbols the partition defines; `imports` and `exports`
     are the symbols it references in, and provides to, other partitions;
     `dependencies` are the IDs of the partitions it imports from. Semantic
-    manifests also name the code units that `owners` the partition.
+    manifests also name the code units that own the partition.
   }];
   let parameters = (ins "::mlir::StringAttr":$id,
       OptionalParameter<"::mlir::ArrayAttr">:$owners,
@@ -33,14 +33,13 @@ def NativeElementDefaultAttr
   let summary = "the default value of one container element type";
   let description = [{
     Element type `typeId` defaults to `image` rather than to the type default
-    of IEEE 1800 Table 6-7, as an unpacked struct with member
+    of IEEE 1800-2023 Table 6-7, as an unpacked struct with member
     initializers does (7.2.2). `image` is the element's value plane followed,
     for a four-state element, by its unknown plane, in the runtime's
     `default_image` layout. `events` are the ascending bit offsets in the
     value plane of the events the element holds, which are null in `image`.
     `strings` is the table of string member defaults the runtime stores into
-    the value plane, as `talos_rt_v1_strings_create_at` reads it; they are
-    empty strings in `image`.
+    the value plane; they are empty strings in `image`.
   }];
   let parameters = (ins "uint64_t":$typeId,
       "::mlir::DenseI8ArrayAttr":$image,
@@ -90,7 +89,7 @@ def NativeFrameSiteAttr : NativeAttr<"FrameSite", "frame_site"> {
 }
 
 def NativeFrameInputsAttr : NativeAttr<"FrameInputs", "frame_inputs"> {
-  let summary = "canonical inputs a replayed frame analysis must reproduce";
+  let summary = "ABI inputs a replayed frame analysis must reproduce";
   let description = [{
     Frame replay recomputes these from the function and rejects any change.
     `identity` is the code unit, entry kind and home region; `abi` is the
@@ -108,7 +107,7 @@ def NativeFrameInputsAttr : NativeAttr<"FrameInputs", "frame_inputs"> {
 
 def NativeFrameCheckpointAttr
     : NativeAttr<"FrameCheckpoint", "frame_checkpoint"> {
-  let summary = "module inventory of functions whose frames may be replayed";
+  let summary = "module list of functions whose frames may be replayed";
   let parameters = (ins OptionalParameter<"::mlir::Attribute">:$layout,
       // Symbol references to the replayable functions.
       "::mlir::ArrayAttr":$functions);

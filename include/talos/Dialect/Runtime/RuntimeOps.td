@@ -19,10 +19,10 @@ class RTOp<string mnemonic, list<Trait> traits = []>
 // Compiler materializers. These operations make all target-layout-sensitive
 // records and storage explicit before the LLVM boundary.
 def RTBytesConstantOp : RTOp<"bytes.constant", [Pure, ConstantLike]> {
-  let summary = "borrow an immutable byte-string constant";
+  let summary = "borrow a read-only byte-string constant";
   let description = [{
-    Produces a borrowed byte span whose length is the exact string-attribute
-    length, including embedded zero bytes. It has no ownership to release.
+    Produces a borrowed byte span matching the length of the string attribute,
+    including embedded zero bytes. It has no ownership to release.
   }];
   let arguments = (ins StrAttr:$value);
   let results = (outs RTByteSpanType:$result);
@@ -153,10 +153,10 @@ def RTArgumentManagedContainerOp
     : RTOp<"argument.managed_container", [MemoryEffects<[MemAlloc]>]> {
   let summary = "package a managed container for formatting";
   let description = [{
-    `is_signed` says that the singular elements of the container are signed.
-    With `pattern`, no other conversion than `%p` prints it, as its elements are
-    no characters. `%p` prints the managed string `name` instead of the elements
-    where that is given.
+    `is_signed` marks the singular elements of the container as signed. With
+    `pattern`, only `%p` prints the container because its elements are not
+    characters. `%p` prints the managed string `name` instead of the elements
+    when provided.
   }];
   let arguments = (ins I64:$value, Optional<I64>:$name, UnitAttr:$is_signed,
                        UnitAttr:$pattern);

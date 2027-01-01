@@ -91,14 +91,14 @@ def UPFReplaySelectorAttr : UPFAttr<"ReplaySelector", "replay_selector"> {
 def UPFReplaySelectorArrayAttr : TypedArrayAttrBase<UPFReplaySelectorAttr,
     "UPF replay selection list">;
 def UPFRetentionElementAttr : UPFAttr<"RetentionElement", "retention_element"> {
-  let summary = "resolved retention selector with precedence provenance (1801 5.7.3)";
+  let summary = "resolved retention selector with precedence kind (IEEE 1801-2018 5.7.3)";
   let parameters = (ins "::mlir::StringAttr":$path,
       EnumParameter<UPFRetentionElementKind>:$kind);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
 def UPFHierarchyScopeAttr : UPFAttr<"HierarchyScope", "hierarchy_scope"> {
-  let summary = "semantic HDL instance or generate scope before inventory elision";
+  let summary = "HDL instance or generate scope entry in `upf.hierarchy`";
   let parameters = (ins "::mlir::StringAttr":$path,
       "::mlir::StringAttr":$parent, "bool":$instance);
   let assemblyFormat = "`<` struct(params) `>`";
@@ -113,7 +113,7 @@ def UPFRetentionTriggerAttr : UPFAttr<"RetentionTrigger", "retention_trigger"> {
   let genVerifyDecl = 1;
 }
 def UPFRetentionAttr : UPFAttr<"Retention", "retention"> {
-  let summary = "resolved retention strategy (1801 6.50/9.7)";
+  let summary = "resolved retention strategy (IEEE 1801-2018 6.50, 9.7)";
   // 8.3.2: combine explicit updates before supplying defaults. domainDefault
   // means no -elements was supplied, including during any -update call.
   let parameters = (ins "::mlir::StringAttr":$name,
@@ -146,7 +146,7 @@ def UPFRetentionArrayAttr
   let constBuilderCall = "$_builder.getArrayAttr($0)";
 }
 def UPFSwitchStateAttr : UPFAttr<"SwitchState", "state"> {
-  let summary = "named abstract power-switch condition (1801 6.22)";
+  let summary = "named abstract power-switch condition (IEEE 1801-2018 6.22)";
   let parameters = (ins "::mlir::StringAttr":$name, UPFExpressionAttr:$condition,
       OptionalParameter<"::mlir::StringAttr">:$inputPort);
   let assemblyFormat = "`<` struct(params) `>`";
@@ -168,12 +168,11 @@ def UPFSwitchAcknowledgmentAttr : UPFAttr<"SwitchAcknowledgment", "acknowledgmen
 def UPFSwitchAcknowledgmentArrayAttr : TypedArrayAttrBase<
     UPFSwitchAcknowledgmentAttr, "UPF switch acknowledgments">;
 def UPFSupplyExpressionTokenAttr : UPFAttr<"SupplyExpressionToken", "supply_token"> {
-  let summary = "typed supply predicate operand/operator (1801 6.5.4)";
+  let summary = "typed supply predicate operand or operator (IEEE 1801-2018 6.5.4)";
   let description = [{
-    origin_functions preserves resolved raw-reference roles before electrical
-    canonicalization. An explicit empty list denotes an external value with no
-    function role in this set. Absence retains legacy raw alias inference.
-    These roles validate usage without changing the predicate's supply value.
+    `origin_functions` records resolved reference roles before electrical
+    merging. An empty list denotes an external value with no function role in
+    this set; omitting it falls back to raw alias inference.
   }];
   let parameters = (ins EnumParameter<UPFSupplyExpressionOpcode>:$opcode,
       OptionalParameter<"::mlir::FlatSymbolRefAttr">:$supply,

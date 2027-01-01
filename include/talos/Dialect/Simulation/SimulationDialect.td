@@ -20,26 +20,22 @@ def TalosSimulationDialect : Dialect {
     A `simulation.design` owns flattened declarations, reflection metadata,
     and isolated SSA code units. Numeric descriptors identify design storage,
     nets, drivers, events, and processes; symbol references connect code units,
-    class declarations, and other retained semantic inventories.
+    class declarations, and reflection declarations.
 
-    Packed builtin integers are exact two-state values and
-    `!simulation.logic<W>` values carry exact value and unknown planes.
-    Operations preserve four-state symbols unless
-    their contract explicitly performs truth evaluation, conversion to a
-    two-state result, or dynamic-selection fallback. Dynamic selections accept
-    integer and four-state indices: an unknown index reads as X in the logic
-    domain and zero in the bits domain, and suppresses writes and drives.
-    Partially out-of-range selections preserve or update valid positions while
-    reads fill invalid positions with X or zero according to the result domain
-    and writes ignore invalid positions. Fixed unpacked-array selections use
-    the preserved declared range; an invalid index reads the recursive element
-    default and suppresses writes.
+    Packed builtin integers represent two-state values and
+    `!simulation.logic<W>` values carry value and unknown planes. Operations
+    preserve four-state bits unless defined to test truth, convert to two-state,
+    or handle out-of-range dynamic selections. Dynamic selections accept integer
+    and four-state indices: an unknown index reads as X in the logic domain and
+    0 in the bits domain, and ignores writes and drives. Partially out-of-range
+    selections read invalid positions as X or 0 and ignore writes to invalid
+    positions. Fixed unpacked-array selections use the declared range; an
+    invalid index reads the element default and ignores writes.
 
     Memory effects distinguish storage, heap, scheduler, process, and external
-    services. Suspension terminators name continuation blocks and forward the
-    values that must survive a wait. Scheduling plans and native scheduler
-    actions are represented in the `schedule` dialect; runtime ABI services
-    are represented in the `runtime` dialect.
+    services. Suspension terminators name continuation blocks and forward values
+    live across a wait. Scheduling plans and native scheduler actions live in
+    the `schedule` dialect; runtime C ABI calls live in the `runtime` dialect.
   }];
   let useDefaultAttributePrinterParser = 1;
   let useDefaultTypePrinterParser = 1;
@@ -784,7 +780,7 @@ def TalosSimulationDialect : Dialect {
     "::mlir::DictionaryAttr":$display_paths,
     "::mlir::UnitAttr":$rematerialized,
     "::mlir::FlatSymbolRefAttr":$vpi_anchor,
-    // Exact immutable statement occurrence retained across fork outlining.
+    // Statement occurrence ID retained across fork outlining.
     "::mlir::IntegerAttr":$vpi_statement_id,
     // Exact procedural owner of a property specification.
     "::mlir::IntegerAttr":$vpi_statement_owner,
@@ -886,7 +882,7 @@ def TalosSimulationDialect : Dialect {
     // neither VPI (IEEE 1800-2023 37.17) nor a waveform dump (21.7.1.2) names,
     // reads or writes it.
     "::mlir::UnitAttr":$internal_state,
-    // Original untyped-mailbox argument: exact immutable box type identity.
+    // Original untyped-mailbox argument: source box type descriptor.
     "::mlir::FlatSymbolRefAttr":$vpi_box_type,
     // Exact frontend enum identity retained solely to reconnect a value object
     // to its anonymous enum typespec in the immutable VPI relation image.

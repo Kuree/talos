@@ -1135,11 +1135,10 @@ def CallableSignatureBindingFlags : ReflectionField<"Flags", 8, U32LE>;
 def CallableSignatureBinding : ReflectionLayout<"CallableSignatureBinding", 12,
   [CallableSignatureBindingCodeUnitIndex, CallableSignatureBindingSignatureID, CallableSignatureBindingFlags]>;
 
-// Exact immutable call occurrences, including expression-nested calls.
-// Flags bit0 marks indirect dispatch; bit1 requires the exact class contract
-// and complete target group in CallDispatchBinding (and implies bit0).
-// Bit2 instead requires an exact InterfaceCallBinding. Bits1/2 exclude each
-// other and both require indirect bit0.
+// Call occurrences, including expression-nested calls.
+// Flags bit 0 marks indirect dispatch; bit 1 requires class dispatch metadata
+// in CallDispatchBinding (and implies bit 0); bit 2 requires an
+// InterfaceCallBinding. Bits 1 and 2 are mutually exclusive and require bit 0.
 // Maps an internal callable implementation to its exact public source scope.
 // Rows are sorted by code-unit ID; source references are unique.
 def CodeUnitScopeBindingCodeUnitID : ReflectionField<"CodeUnitID", 0, U64LE>;

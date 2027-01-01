@@ -1140,7 +1140,7 @@ def SourceClassTypeAliasSymbolOp
 def SourceDeclaredTypeOp
     : SlangASTNodeOp<"sv.source.declared_type", [],
         (ins TypeAttr:$semantic_type)> {
-  let summary = "exact parameter-independent source declared type";
+  let summary = "parameter-independent source declared type";
   let hasVerifier = 1;
 }
 
@@ -1148,7 +1148,7 @@ def SourceDeclaredTypeReferenceOp
     : SlangASTNodeOp<"sv.source.declared_type_reference",
         [DeclareOpInterfaceMethods<SymbolUserOpInterface>],
         (ins FlatSymbolRefAttr:$declaration)> {
-  let summary = "source declared type naming an exact preceding lexical type";
+  let summary = "source declared type naming a preceding lexical type";
   let hasVerifier = 1;
 }
 
@@ -1168,11 +1168,9 @@ def SourceClassExtendsOp
                          OptionalAttr<StrAttr>:$constructor_arguments)> {
   let summary = "lexical class inheritance without choosing a specialization";
   let description = [{
-    The base declaration is an exact source class symbol. An unresolved
-    dependent base instead retains its source spelling in unavailable_base;
-    exactly one representation is required. Explicit parameter and constructor
-    argument syntax is retained separately until its source expression graph
-    can be represented. An absent list is distinct from an unavailable one.
+    `base_definition` names the base class symbol, or `unavailable_base`
+    retains its spelling for an unresolved dependent base (exactly one is set).
+    Explicit parameter and constructor argument syntax is preserved separately.
     The node has no effective type or elaborated body.
   }];
   let hasVerifier = 1;
@@ -1185,13 +1183,12 @@ def SourceParameterActualOp
                          OptionalAttr<UnitAttr>:$is_named,
                          OptionalAttr<UnitAttr>:$use_default,
                          OptionalAttr<StrAttr>:$unavailable_rhs)> {
-  let summary = "an exact explicit scalar-instance parameter connection";
+  let summary = "explicit scalar-instance parameter connection";
   let description = [{
-    The source node belongs to the instantiating instance body. Its parameter
-    names an exact nonlocal declaration in a directly instantiated child body.
-    A supported original value/type is its single child. Unsupported syntax
-    and named empty connections are explicit, without substituting an effective
-    parameter value/type. Ordinals distinguish source assignment occurrences.
+    Belongs to the instantiating instance body; `parameter` names the
+    declaration in the instantiated child body. A supported original value or
+    type is its single child; unsupported syntax uses `unavailable_rhs` and
+    empty named connections set `use_default`. Ordinals order assignments.
   }];
   let hasVerifier = 1;
 }
@@ -1203,13 +1200,11 @@ def SourceClassParameterActualOp
                          OptionalAttr<UnitAttr>:$is_named,
                          OptionalAttr<UnitAttr>:$use_default,
                          OptionalAttr<StrAttr>:$unavailable_rhs)> {
-  let summary = "an exact lexical class parameter connection";
+  let summary = "lexical class parameter connection";
   let description = [{
-    The parameter is the exact nonlocal declaration of the referenced base.
-    A supported explicit value or type is its single child. A named empty
-    connection carries use_default and no child, preserving the original
-    declaration default. An unsupported expression retains unavailable_rhs
-    instead, without an effective value or type.
+    `parameter` names the parameter on the referenced base class. A supported
+    explicit value or type is its single child; an empty named connection sets
+    `use_default` with no child; unsupported syntax uses `unavailable_rhs`.
   }];
   let hasVerifier = 1;
 }
@@ -1223,9 +1218,8 @@ def SourceClassConstraintSymbolOp
   let summary = "lexical normal constraint without a bound constraint body";
   let description = [{
     Owned by a lexical class definition, with an empty body and no
-    semantic_type. The source position is the declaration or prototype
-    position. has_external_definition records an exact out-of-block definition
-    lookup without binding its constraint expressions.
+    `semantic_type`. `has_external_definition` records whether an out-of-block
+    definition exists without binding its constraint expressions.
   }];
   let hasVerifier = 1;
 }
@@ -1255,11 +1249,10 @@ def SourceTypeParameterSymbolOp
         (ins OptionalAttr<UnitAttr>:$is_local_param)> {
   let summary = "unresolved lexical type parameter of a generic class";
   let description = [{
-    The direct parent is a lexical class definition. semantic_type is absent;
-    the symbol itself is the unresolved typespec (IEEE 1800 37.25 detail
-    11). Its body contains zero or one original type default. An empty body
-    means there was no default, while an unsupported-default child preserves
-    the distinct case where a source default has no structural import yet.
+    Directly owned by a lexical class definition with no `semantic_type`; the
+    symbol itself is the unresolved typespec (IEEE 1800-2023 37.25 detail 11).
+    Its body holds zero or one original type default (or an unsupported-default
+    child when the default text is preserved unparsed).
   }];
   let hasVerifier = 1;
 }
@@ -1290,7 +1283,7 @@ def SourceParameterReferenceOp
     : SlangASTNodeOp<"sv.source.parameter_reference",
         [DeclareOpInterfaceMethods<SymbolUserOpInterface>],
         (ins FlatSymbolRefAttr:$parameter)> {
-  let summary = "exact preceding value parameter in an original default";
+  let summary = "preceding value parameter reference in an original default";
   let hasVerifier = 1;
 }
 
@@ -1323,9 +1316,9 @@ def SourceTypeDefaultOp
         (ins TypeAttr:$semantic_type)> {
   let summary = "parameter-independent original type default";
   let description = [{
-    An exact concrete source type, without evaluating a class specialization.
-    The existing vpi_typedef_layers metadata may retain alias spelling. This
-    node has an empty body and is owned by a source type parameter.
+    Concrete source type default owned by a source type parameter, without
+    evaluating a class specialization. `vpi_typedef_layers` may keep alias
+    spellings. The body is empty.
   }];
   let hasVerifier = 1;
 }
@@ -1336,9 +1329,8 @@ def SourceTypeReferenceDefaultOp
         (ins FlatSymbolRefAttr:$parameter)> {
   let summary = "original default naming a preceding lexical type parameter";
   let description = [{
-    The symbol reference names the exact preceding source type parameter in
-    the same generic class. This node does not bind or resolve that parameter.
-    It has an empty body and is owned by another source type parameter.
+    References a preceding source type parameter in the same generic class
+    without binding or resolving it. The body is empty.
   }];
   let hasVerifier = 1;
 }
@@ -1346,11 +1338,11 @@ def SourceTypeReferenceDefaultOp
 def SourceUnsupportedDefaultOp
     : SlangASTNodeOp<"sv.source.unsupported_default", [],
         (ins StrAttr:$syntax, StrAttr:$reason)> {
-  let summary = "present original default awaiting structural import";
+  let summary = "present original default retained as source text";
   let description = [{
-    Preserves a present default separately from an absent default without
-    fabricating its value or type. Only unsupported nodes retain source text;
-    supported defaults use typed operations. The body is empty.
+    Distinguishes a present default whose syntax is not structurally imported
+    from an absent default by keeping its source text and reason. The body is
+    empty.
   }];
   let hasVerifier = 1;
 }
@@ -1364,7 +1356,7 @@ def LetFormalReferenceOp
     : SlangASTNodeOp<"sv.source.let_formal_ref",
         [DeclareOpInterfaceMethods<SymbolUserOpInterface>],
         (ins FlatSymbolRefAttr:$formal)> {
-  let summary = "unsubstituted reference to an exact let formal";
+  let summary = "unsubstituted reference to a let formal";
   let hasVerifier = 1;
 }
 

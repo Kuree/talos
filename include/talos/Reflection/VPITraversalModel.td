@@ -176,9 +176,9 @@ class VPIIndexedAccess<VPIObjectSet sources_,
   VPISelector relationSelector = relationSelector_;
 }
 
-// Static hierarchy arrays select canonical immutable design records rather
-// than slicing executable storage. Reference the existing IndexOrder edge so
-// the legal source, selector, target set, and indexed policy cannot drift.
+// Static hierarchy arrays select static design records rather than slicing
+// executable storage. Reference the existing IndexOrder edge so the legal
+// source, selector, target set, and indexed policy stay in sync.
 class VPIRelationIndexedAccess<VPITraversalEdge elementEdge_,
                                VPIObjectSet resultTargets_,
                                VPIObjectKind partialResult_,
@@ -337,9 +337,9 @@ def IndexedImageProperty : VPIPropertyRealization<"IndexedImage", 3>;
 // Immutable metadata stored once on a source definition and reached through
 // the elaborated instance's compact definition binding.
 def DefinitionImageProperty : VPIPropertyRealization<"DefinitionImage", 4>;
-// A source declaration may preserve an exact immutable fact even where older
-// images or live views derive it. Absence falls through to the derived query;
-// explicit false remains distinct from unavailable source information.
+// A source declaration may store a static fact even where older images or live
+// views derive it. Absence falls through to the derived query; explicit false
+// remains distinct from unavailable source information.
 def OptionalImageProperty : VPIPropertyRealization<"OptionalImage", 5>;
 
 class VPIProperty<string apiName_, int value_,
@@ -393,9 +393,9 @@ def AllConcreteObjects : VPIObjectSet<"AllConcreteObjects", [],
    PrimitiveFamily, TimingFamily, AssertionFamily, TransientFamily,
    RuntimeFamily, OtherFamily]>;
 
-// Exact carrier classification for the complete canonical object inventory.
-// Keep these independent from property realization: a vpiName may be derived
-// while the object identity itself lives in a static record, for example.
+// Carrier classification for concrete VPI object kinds. Keep these independent
+// from property realization: a vpiName may be derived while the object identity
+// itself lives in a static record.
 def PhysicalScopeRepresentationObjects
     : VPIObjectSet<"PhysicalScopeRepresentationObjects",
                    [Module, Interface, Program]>;
@@ -811,7 +811,7 @@ def FullNameProperty : VPIProperty<"vpiFullName", 3, StringProperty,
 def TopModuleProperty : VPIProperty<"vpiTopModule", 7, BooleanProperty,
   ModuleSource, "37.5", StaticProperty, DeniedWhenProtected, 0,
   NoPropertyObjects, NoPropertyObjects, FixedImageProperty>;
-// IEEE 1800-2023 40.5.2 (build/lrm-2023.txt:76129-76137).
+// IEEE 1800-2023 40.5.2.
 def FsmStateCoverageProperty : VPIProperty<"vpiFsmStateCoverage", 761,
   IntegerProperty, DefinitionInstanceObjects, "40.5.2", DynamicProperty,
   DeniedWhenProtected, 0, NoPropertyObjects, NoPropertyObjects,

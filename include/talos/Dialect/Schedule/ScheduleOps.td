@@ -302,19 +302,14 @@ def NativeReadyUpdateOp
     : ScheduleNativeOp<"ready.update", [
           DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
           DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "add or consume an exact word of pending fine activations";
+  let summary = "add or consume a word of pending activations in a ready set";
   let description = [{
-    Updates the authoritative DirtyReadySetLayout leaf `word` of the ready
-    set `set` and its dirty levels.
-    With consume=false it unions mask and, when mask may be nonzero, sets the
-    leaf's dirty bit at every level; with consume=true it removes mask from
-    the leaf only (dirty bits are cleared by the reader that sees the child
-    empty).
-    capacity freezes the ready universe and word identifies the leaf, without
-    recovering either from addresses. These are pending activations, not
-    event history. Ordered updates may be combined only while no selection,
-    observer, callback, opaque alias, or handoff can observe intermediate
-    storage. All leaves/indexes must be materialized at those boundaries.
+    Updates leaf `word` of ready set `set` and its dirty-level bits. With
+    `consume = false`, unions `mask` into the leaf and marks dirty bits at each
+    level when `mask` may be nonzero; with `consume = true`, clears `mask` from
+    the leaf only (readers clear dirty bits when a child becomes empty).
+    Ordered updates may be combined only when no selection, observer, callback,
+    or handoff can observe intermediate storage.
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, I64:$mask, I64Attr:$capacity,
       I64Attr:$word, BoolAttr:$consume);
@@ -331,14 +326,12 @@ def NativeReadyCommitOp
     : ScheduleNativeOp<"ready.commit", [
           DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
           DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
-  let summary = "materialize one SSA pending-word update and its indexes";
+  let summary = "materialize one pending-word update and its dirty bits";
   let description = [{
-    Replaces a certified unobserved sequence of ordered add/consume actions
-    on leaf `word` of the ready set `set`.
-    The resulting pending word is (previous & ~remove_mask) | add_mask.
-    SSA masks include every intervening consume; event publications remain
-    distinct ordered effects. Materializes the authoritative leaf and derived
-    indexes together before any selection, observer or handoff boundary.
+    Replaces an unobserved sequence of ordered add/consume updates on leaf
+    `word` of ready set `set` with `(previous & ~remove_mask) | add_mask` and
+    updates derived dirty bits before any selection, observer, or handoff
+    boundary.
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, I64:$remove_mask,
       I64:$add_mask, I64Attr:$capacity, I64Attr:$word);
@@ -355,24 +348,14 @@ def NativeReadyMergeOp
           DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "add an ascending bitmap to a pending set and its indexes";
   let description = [{
-    Reads ceil(capacity / 64) i64 words from source in ascending order. Each
-    word is read immediately before adding its bits to the corresponding
-    DirtyReadySetLayout leaf of the ready set `set` and setting that leaf's
-    dirty bits. Bits above capacity in the last source word are ignored.
-    Source may overlap the set at or after its first word: an overlapping
-    pointer derives from the set's address. Leaf i is written after source
-    word i is read, and later source reads are at higher words, so no leaf
-    write reaches them; an earlier dirty-level write does when source extends
-    into the dirty levels. Source addresses storage aligned to at least eight
-    bytes.
-    The lowering may first test a group of consecutive words for emptiness and
-    skip an empty group: a skipped group adds nothing, so the result equals
-    the word-by-word merge.
-
-    This is an ordered scheduler effect, with no actor, callback, selection or
-    checkpoint inside it. Pending ready updates must be materialized before
-    the merge, and its leaves and dirty bits are visible to every subsequent
-    observer. It does not consume the source.
+    Reads `ceil(capacity / 64)` 64-bit words from `source` in ascending order,
+    unions each word into the matching leaf of ready set `set`, and updates its
+    dirty bits. Bits above `capacity` in the last word are ignored. `source` is
+    at least 8-byte aligned and may overlap `set` at or after its first word
+    (each source word is read before writing the same leaf, though earlier
+    dirty-level writes can reach `source` if it extends into dirty levels).
+    Empty word groups may be skipped. Pending updates must be materialized
+    before the merge; `source` is not modified.
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, LLVM_DefaultPointer:$source,
       I64Attr:$capacity);
@@ -390,12 +373,9 @@ def NativeReadyReadOp : ScheduleNativeOp<"ready.read", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "inspect the current pending leaf, including region-local updates";
   let description = [{
-    Reads the authoritative pending leaf `word` of the ready set `set` without
-    consuming it. Within a
-    ready.region the result includes all preceding ordered add/consume actions
-    in that region; it does not require materializing derived indexes. Opaque
-    accesses, calls and handoffs still require coherent physical storage.
-    This reads pending activation state, not event history (LRM 4.3--4.7).
+    Reads pending leaf `word` of ready set `set` without consuming it. Within a
+    `ready.region`, includes preceding ordered updates in that region without
+    requiring dirty-level updates.
   }];
   let arguments = (ins FlatSymbolRefAttr:$set, I64Attr:$capacity,
       I64Attr:$word);
@@ -420,9 +400,8 @@ def NativeReadyWordLoadOp : ScheduleNativeOp<"ready.word.load", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "read a word of a generated eval ready set";
   let description = [{
-    Reads the 64-bit word `static_word` plus the optional `dynamic_word` of
-    the ready set `set`. This reads pending activations, not event history
-    (IEEE 1800-2023 4.3).
+    Reads the 64-bit word at `static_word` plus optional `dynamic_word` from
+    ready set `set`.
   }];
   let arguments = (ins Arg<FlatSymbolRefAttr, "the set's global",
                            [MemRead]>:$set,
@@ -698,18 +677,16 @@ def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
-  let summary = "suspend on an exact set of frozen clock occurrences";
+  let summary = "suspend on a set of clock occurrences";
   let description = [{
-    The first `edges.size()` values are direct signal clock primaries. They are
-    followed by `condition_count` optional iff handles and then successor
-    operands. `condition_indices` contains -1 or the condition index for every
-    primary. At most 64 primaries are accepted. The runtime groups all matched
-    primaries from one exact scheduler publication wave into an occurrence
-    mask without coalescing repeated occurrences in that wave.
-    The optional `slot_final` marker is reserved for Clause 31 coordinators
-    whose simultaneous-event decision needs every producer region at the
-    current numeric simulation time. It changes scheduler admission only; the
-    occurrence ABI and queue representation remain identical.
+    The first `edges.size()` values are direct signal clock primaries, followed
+    by `condition_count` optional `iff` handles and then successor operands.
+    `condition_indices` holds `-1` or the condition index for each primary (at
+    most 64 primaries). Matched primaries from one publication wave are grouped
+    into an occurrence mask without coalescing repeated occurrences.
+
+    `slot_final` defers admission for Clause 31 coordinators that inspect all
+    producer regions at the current simulation time.
   }];
   let arguments = (ins Variadic<AnyType>:$values,
                        I32Attr:$condition_count,
@@ -773,9 +750,11 @@ def NativeSuspendMailboxOp : ScheduleNativeSuspendOp<"suspend.mailbox", (
     ins I64:$mailbox, SimMailboxWaitKind:$kind)> {
   let summary = "suspend until a mailbox can complete a blocking operation";
   let description = [{
-    Suspends on the mailbox's not-empty or not-full predicate. The mailbox
-    must also be passed to the continuation, which keeps the managed handle in
-    the canonical process frame and therefore rooted while the process waits.
+    Suspends on the mailbox's not-empty (`not_empty` for get, `peek` for peek)
+    or not-full predicate. Waiters resume in FIFO order, reserving the message
+    or slot for the continuation's leading try operation (IEEE 1800-2023
+    15.4.5). The mailbox handle must also be passed to the continuation so it
+    stays rooted in the process frame while waiting.
   }];
   let assemblyFormat = [{$mailbox $kind `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?

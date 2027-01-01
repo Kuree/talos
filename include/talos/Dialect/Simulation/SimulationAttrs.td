@@ -17,11 +17,11 @@ class SimAttr<string name, string attrMnemonic, list<Trait> traits = []>
 def SimStorageLayoutAttr : SimAttr<"StorageLayout", "storage_layout"> {
   let summary = "LLVM DataLayout geometry of one unpacked aggregate plane";
   let description = [{
-    Sizes, ABI alignment, array stride and declaration-order struct offsets
-    are in bytes. Semantic normalization obtains these from the target LLVM
-    array/struct type. Native and bytecode backends share this layout; packed
-    leaves retain their exact SystemVerilog bit width. An absent encoding
-    denotes the legacy, target-independent Simulation IR layout.
+    Sizes, ABI alignment, array stride, and declaration-order struct offsets
+    are in bytes, computed from the target LLVM layout. Native and bytecode
+    backends share this layout; packed leaves keep their SystemVerilog bit
+    width. Omitting this attribute uses the target-independent Simulation IR
+    layout.
   }];
   let parameters = (ins "uint64_t":$size, "uint64_t":$alignment,
       "uint64_t":$stride, "::mlir::DenseI64ArrayAttr":$offsets);
@@ -30,7 +30,7 @@ def SimStorageLayoutAttr : SimAttr<"StorageLayout", "storage_layout"> {
 }
 
 def SimVPIPropertyAttr : SimAttr<"VPIProperty", "vpi_property"> {
-  let summary = "one typed immutable VPI property value";
+  let summary = "one typed VPI property value";
   let parameters = (ins "::mlir::IntegerAttr":$selector,
       "::mlir::Attribute":$value);
   let assemblyFormat = "`<` struct(params) `>`";
@@ -38,24 +38,20 @@ def SimVPIPropertyAttr : SimAttr<"VPIProperty", "vpi_property"> {
 }
 
 def SimVPIPropertySetAttr : SimAttr<"VPIPropertySet", "vpi_properties"> {
-  let summary = "sorted unique immutable VPI property values";
+  let summary = "sorted unique VPI property values";
   let parameters = (ins "::mlir::ArrayAttr":$properties);
   let assemblyFormat = "`<` $properties `>`";
   let genVerifyDecl = 1;
 }
 
 def SimVPIObjectRefAttr : SimAttr<"VPIObjectRef", "vpi_ref"> {
-  let summary = "stable logical reference to a VPI-visible design object";
+  let summary = "logical reference to a VPI-visible design object";
   let description = [{
-    Identifies an existing immutable design-inventory declaration without
-    exposing its eventual reflection-image table index. Each reference kind
-    has its own stable ID namespace. Symbol references name immutable object
-    anchors, typespecs, or nettype declarations in the design symbol table.
-    Backed anchors also reference executable scopes and code units. The
-    serializer resolves references only after physical records have been sorted.
-    DefinitionMember carries both an exact instance scope ID and a shared
-    member symbol. Its context is checked against the scope definition; it is
-    never encoded as an ordinary physical table index.
+    Identifies a design declaration without tying it to a final reflection
+    table index. Each reference kind has its own ID namespace; symbol
+    references name object anchors, typespecs, or nettype declarations.
+    `DefinitionMember` pairs an instance scope ID with a shared definition
+    member symbol.
   }];
   let parameters = (ins EnumParameter<SimVPIObjectRefKind>:$kind,
       OptionalParameter<"::mlir::IntegerAttr">:$id,
@@ -72,12 +68,11 @@ def SimVPIObjectRefAttr : SimAttr<"VPIObjectRef", "vpi_ref"> {
 
 def SimVPIObjectBackingAttr
     : SimAttr<"VPIObjectBacking", "vpi_backing"> {
-  let summary = "physical executable descriptor backing a source VPI object";
+  let summary = "simulation descriptor backing a source VPI object";
   let description = [{
-    Maps one immutable source-object anchor to an already materialized scope,
-    class, code-unit, or net descriptor. Scope, code-unit, and net backings use
-    `id`; class backings use `symbol`. An anchor without this attribute is
-    itself serialized as a static-only reflection object.
+    Maps a source-object anchor to a scope, class, code-unit, or net
+    descriptor (`id` for scope/code-unit/net, `symbol` for class). Anchors
+    without a backing serialize as static reflection objects.
   }];
   let parameters = (ins EnumParameter<SimVPIObjectBackingKind>:$kind,
       OptionalParameter<"::mlir::IntegerAttr">:$id,
@@ -90,14 +85,12 @@ def SimVPITypeSemanticsAttr
     : SimAttr<"VPITypeSemantics", "vpi_type"> {
   let summary = "source-semantic type retained for VPI reflection";
   let description = [{
-    Preserves source type identity after executable lowering normalizes
-    integer flavors, enums, time, and managed values. `children` contains the
-    enum base type, array/container element type, associative key and element,
-    or declaration-ordered aggregate fields as appropriate. Aggregate layout,
-    container bounds, wildcard indexing, virtual-interface modports, symbolic
-    declaration identity, and typedef layers are retained in typed optional
-    payloads. This attribute is immutable inventory only and must not
-    participate in executable type conversion or scheduler decisions.
+    Preserves source type identity after lowering normalizes integer flavors,
+    enums, time, and managed values. `children` holds the enum base type,
+    array/container element type, associative key and element, or
+    declaration-order aggregate fields. Optional payloads carry aggregate
+    layout, container bounds, virtual-interface modports, declaration symbols,
+    and typedef alias layers for reflection only.
   }];
   let parameters = (ins EnumParameter<SimVPITypeKind>:$kind,
       "bool":$isSigned, "bool":$isFourState,
@@ -130,14 +123,12 @@ def SimVPITypeSemanticsAttr
 
 def SimFrozenConstantAttr
     : SimAttr<"FrozenConstant", "frozen_constant", [TypedAttrInterface]> {
-  let summary = "typed elaborated constant frozen into one simulation unit";
+  let summary = "elaborated constant recorded in a simulation unit";
   let description = [{
-    Carries the exact value of a parameter, localparam, enum value, specparam,
-    or elaborated genvar after whole-design elaboration has completed. Packed
-    values use the same two-plane `[value, unknown]` representation as
-    `simulation.logic.constant`; real values use an f64 FloatAttr. Fixed
-    unpacked arrays use an ArrayAttr of recursively typed frozen constants.
-    The declared normalized type is retained so aggregate shape is not lost.
+    Carries the elaborated value of a parameter, localparam, enum value,
+    specparam, or genvar. Packed values use the `[value, unknown]` layout of
+    `simulation.logic.constant`; reals use an `f64` `FloatAttr`; fixed unpacked
+    arrays use nested `ArrayAttr`s of constants.
   }];
   let parameters = (ins AttributeSelfTypeParameter<"">:$type,
       "::mlir::Attribute":$value, "bool":$isSigned);

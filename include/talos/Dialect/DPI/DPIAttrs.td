@@ -43,9 +43,9 @@ def DPIOpenArrayABIAttr : DPIAttr<"OpenArrayABI", "open_array_abi"> {
       EnumParameter<DPIABIKind>:$elementKind, "uint32_t":$elementWidth,
       "uint64_t":$transportWidth, "bool":$transportFourState,
       "bool":$fourState,
-      // Exact canonical C layout of one element. The recursive plan is reused
-      // across all elements, so metadata stays proportional to the element type
-      // rather than the actual array extent.
+      // C layout of one element. The recursive plan is reused across all
+      // elements so metadata scales with the element type rather than array
+      // extent.
       "uint64_t":$elementCSize, "uint32_t":$elementCAlignment,
       "uint64_t":$elementStringCount,
       "::mlir::DenseI64ArrayAttr":$elementLeaves, "int64_t":$packedLeft,
