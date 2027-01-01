@@ -7,11 +7,10 @@ include "mlir/Pass/PassBase.td"
 
 def ConvertSlangToTalosPass
     : Pass<"convert-slang-to-talos", "mlir::ModuleOp"> {
-  let summary = "Convert elaborated Slang IR to exact Talos semantic IR";
+  let summary = "Convert elaborated Slang IR to Talos semantic IR";
   let description = [{
-    Exhaustively converts every concrete Slang operation and type to its
-    verifier-backed Talos counterpart. Slang entities are illegal after this
-    pass and conversion fails if any source semantics remain.
+    Converts every Slang operation and type to its Talos counterpart. Fails if
+    any Slang operation or type remains.
   }];
   let dependentDialects = [
     "talos::ir::TalosDialect"
@@ -20,14 +19,12 @@ def ConvertSlangToTalosPass
 
 def TalosSimPrepareInventoryPass
     : Pass<"talos-sim-prepare-inventory", "mlir::ModuleOp"> {
-  let summary = "Validate semantic IR and freeze its inventory onto it";
+  let summary = "Validate semantic IR and record frontend facts for design lowering";
   let description = [{
-    The first half of the talos-sim-prepare pipeline. Validates the elaborated
-    talos.sv design, synthesizes the checker, matched-tracker and
-    delayed-driver semantics the frontend leaves implicit, and freezes on the
-    semantic operations the facts talos-sim-prepare-design needs. It leaves
-    them in the IR alone: talos-sim-prepare-design takes nothing else from
-    it.
+    First half of `talos-sim-prepare`. Validates the elaborated `talos.sv`
+    design, synthesizes implicit checker, matched-tracker, and delayed-driver
+    semantics, and attaches the frontend facts that `talos-sim-prepare-design`
+    needs directly onto the semantic operations.
   }];
   let options = [
     Option<"pruneUnusedCoverage", "prune-unused-coverage", "bool", "true",
@@ -44,10 +41,9 @@ def TalosSimPrepareInventoryPass
 
 def TalosSimPrepareDesignPass
     : Pass<"talos-sim-prepare-design", "mlir::ModuleOp"> {
-  let summary = "Freeze inventoried semantic IR into isolated simulation units";
+  let summary = "Lower prepared semantic IR into isolated simulation units";
   let description = [{
-    The second half of the talos-sim-prepare pipeline. Runs on the output of
-    talos-sim-prepare-inventory: flattens design objects into numeric
+    Second half of `talos-sim-prepare`. Flattens design objects into numeric
     descriptors and creates isolated `simulation.func` shells with explicit
     captures.
   }];
@@ -57,13 +53,13 @@ def TalosSimPrepareDesignPass
     Option<"optimizeInputNets", "optimize-input-nets", "bool", "false",
            "Use value storage for private single-driver input wires">,
     Option<"preserveVPIMethodBindings", "preserve-vpi-method-bindings", "bool", "true",
-           "Retain executable class method bindings for VPI reflection">,
+           "Retain class method bindings for VPI reflection">,
     Option<"preserveVPIBoxBindings", "preserve-vpi-box-bindings", "bool", "true",
-           "Retain exact untyped mailbox value type bindings for VPI reflection">,
+           "Retain untyped mailbox value type bindings for VPI reflection">,
     Option<"enableVPITimingWrites", "enable-vpi-timing-writes", "bool", "false",
            "Read eligible timing limits at event evaluation">,
     Option<"preserveVPIFrames", "preserve-vpi-frames", "bool", "false",
-           "Preserve exact procedural frame activations and statement checkpoints">
+           "Preserve procedural frame activations and statement checkpoints">
   ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -88,7 +84,12 @@ def TalosSimMaterializeDPIExportsPass
 
 def TalosSimPrepareSAIFPass
     : Pass<"talos-sim-prepare-saif", "mlir::ModuleOp"> {
-  let summary = "Bind RTL forward SAIF and preserve activity observations";
+  let summary = "Bind forward SAIF directives and mark activity observations";
+  let description = [{
+    Resolves forward SAIF instance mappings and library conditions against the
+    elaborated design (IEEE 1801-2018 Annex I) and records the signals to
+    observe during simulation.
+  }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect", "talos::saif::SAIFDialect"
   ];
@@ -96,11 +97,11 @@ def TalosSimPrepareSAIFPass
 
 def TalosSimPrepareCoveragePass
     : Pass<"talos-sim-prepare-coverage", "mlir::ModuleOp"> {
-  let summary = "Inventory coverage obligations and emit the native schema";
+  let summary = "Collect coverage points and emit the coverage schema";
   let description = [{
-    Runs after early symbol DCE and before per-unit lowering so stable coverage
-    identities do not depend on the optimization level. The pass owns all IR
-    analysis and schema construction; the driver only supplies policy attrs.
+    Runs after early symbol DCE and before per-unit lowering so coverage
+    identifiers do not depend on the optimization level. Builds the coverage
+    schema directly from the IR using the module's coverage policy attributes.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -110,17 +111,21 @@ def TalosSimPrepareCoveragePass
 def TalosSimPrepareUnitLoweringPass
     : Pass<"talos-sim-prepare-unit-lowering", "mlir::ModuleOp"> {
   let summary = "Cache symbol tables and callable metadata before parallel unit lowering";
+  let description = [{
+    Builds read-only symbol tables and callable metadata at the module anchor
+    so `talos-sim-lower-unit` workers can lower functions in parallel without
+    mutating shared symbol tables.
+  }];
 }
 
 def TalosSimLowerUnitPass
     : Pass<"talos-sim-lower-unit", "talos::sim::SimFuncOp"> {
-  let summary = "Lower one frozen simulation code unit to SSA and CF";
+  let summary = "Lower one prepared simulation code unit to SSA and CF";
   let description = [{
-    Requires talos-sim-prepare-unit-lowering at the enclosing module anchor.
-    Workers resolve external symbols through the cached parent analysis and
-    never read mutable sibling function attribute dictionaries. Follow the
-    nested pipeline with talos-sim-merge-unit-outlines on simulation.design
-    to publish any functions and declarations produced by workers.
+    Requires `talos-sim-prepare-unit-lowering` on the enclosing module. Workers
+    resolve external symbols through the cached parent analysis without reading
+    sibling function attributes. Follow with `talos-sim-merge-unit-outlines` on
+    `simulation.design` to insert any outlined functions and declarations.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -133,6 +138,11 @@ def TalosSimLowerUnitPass
 def TalosSimMergeUnitOutlinesPass
     : Pass<"talos-sim-merge-unit-outlines", "talos::sim::SimDesignOp"> {
   let summary = "Insert worker-owned outlines around their original code units";
+  let description = [{
+    Collects helper functions and declarations produced by parallel
+    `talos-sim-lower-unit` workers and inserts them into `simulation.design` in
+    source order.
+  }];
 }
 
 def TalosSimMaterializeSampledCallsPass
@@ -159,6 +169,10 @@ def TalosSimMaterializeClockedSamplesPass
     : Pass<"talos-sim-materialize-clocked-samples",
            "talos::sim::SimDesignOp"> {
   let summary = "Materialize deferred assertion and coverage clock samplers";
+  let description = [{
+    Creates the sampling processes and ring storage needed by clocked sampled
+    value functions, deferred assertions, and clocked covergroups.
+  }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
     "mlir::arith::ArithDialect",
@@ -207,12 +221,12 @@ def TalosSimThreadProcessCFGPass
     continuation operands and design views of process arguments are
     rematerialized instead of being stored in the canonical process frame.
 
-    The pass checks its result and fails in two cases. A branch passes to a
-    block argument that restores a value something else than this value or an
-    equal pure expression. Or an operation at the top level of a block uses an
-    operand that its activation neither defines nor restores. The check does
-    not see operations in nested regions, operands that a terminator produces
-    itself, or a value of the right name from an earlier loop iteration.
+    The pass checks its result and fails in two cases: when a branch passes a
+    value to a block argument that differs from the value being restored (or an
+    equal pure expression), or when a top-level operation uses an operand that
+    its activation neither defines nor restores. The check ignores operations in
+    nested regions, operands produced by a terminator, and values carried from
+    an earlier loop iteration.
   }];
   let options = [
     Option<"checkOnly", "check-only", "bool", "false",
@@ -252,13 +266,12 @@ def TalosSimThreadRuntimeStatusesPass
 def TalosSimPlanNativePartitionsPass
     : Pass<"talos-sim-plan-native-partitions",
            "talos::sim::SimDesignOp"> {
-  let summary = "Plan stable semantic native compilation partitions";
+  let summary = "Plan native compilation partitions";
   let description = [{
-    Groups executable simulation functions by semantic class or code-unit
-    ownership, keeps direct-call SCCs indivisible, and records deterministic
-    members, imports, exports, and dependencies. Partition identity never
-    depends on IR order, worker count, or host load, so the same manifest can
-    drive parallel object emission, ThinLTO, and incremental cache keys.
+    Groups simulation functions by class or code-unit ownership while keeping
+    direct-call SCCs together, and records partition members, imports, exports,
+    and dependencies. Partition identities depend only on design structure so
+    the manifest can drive parallel object emission, ThinLTO, and caching.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -313,23 +326,31 @@ def TalosSimEraseBytecodeOwnerReleasesPass
            "talos::sim::SimFuncOp"> {
   let summary = "Erase the owner releases only bytecode needs";
   let description = [{
-    Native lowering keeps private local storage on its invocation's stack
-    (LRM 6.21), so the releases the bytecode pipeline placed for it are
-    erased once bytecode is frozen, and the edge blocks that held them are
-    folded back into their edges.
+    Native lowering keeps private local storage on the stack (IEEE 1800-2023
+    6.21), so owner releases inserted for the bytecode heap are removed after
+    bytecode encoding and their edge blocks are folded back.
   }];
 }
 
 def TalosSimInstrumentVPIFramesPass
     : Pass<"talos-sim-instrument-vpi-frames", "talos::sim::SimDesignOp"> {
-  let summary = "Bind exact source call sites to procedural frame handoffs";
+  let summary = "Bind source call sites to procedural VPI frame handoffs";
+  let description = [{
+    Records procedural call sites and frame enter/exit hooks needed by VPI frame
+    navigation (IEEE 1800-2023 37.43).
+  }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                            "mlir::cf::ControlFlowDialect"];
 }
 
 def TalosSimFinalizePass
     : Pass<"talos-sim-finalize", "mlir::ModuleOp"> {
-  let summary = "Remove semantic IR and verify the executable simulation boundary";
+  let summary = "Remove semantic IR and verify the simulation boundary";
+  let description = [{
+    Erases remaining `talos.sv` semantic operations after lowering and checks
+    that the simulation design is self-contained for optimization and code
+    generation.
+  }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
     "mlir::math::MathDialect"
@@ -374,13 +395,12 @@ def TalosSimLowerRealConversionsPass
 
 def ConvertTalosSimToRuntimePass
     : Pass<"convert-talos-sim-to-runtime", "mlir::ModuleOp"> {
-  let summary = "Lower precise simulation display and file I/O to runtime calls";
+  let summary = "Lower simulation display and file I/O to runtime calls";
   let description = [{
-    Lowers literal bytes, display/write, and the supported packed file service
-    subset to typed runtime calls and target-independent materializers. It
-    also lowers four-state packed arguments to value/unknown planes, while
-    leaving context projection and fragment status propagation as explicit
-    hooks for native fragment lowering.
+    Lowers literal bytes, display/write formatting, and file I/O operations to
+    runtime calls, splitting four-state packed arguments into value and unknown
+    planes while leaving context projections and status threading for native
+    lowering.
   }];
   let dependentDialects = [
     "talos::runtime::TalosRuntimeDialect",
@@ -393,18 +413,12 @@ def ConvertTalosSimToRuntimePass
 
 def EncodeTalosSimToBytecodePass
     : Pass<"encode-talos-sim-to-bytecode", "mlir::ModuleOp"> {
-  let summary = "Strictly encode the normalized executable simulation boundary";
+  let summary = "Encode the simulation design into embedded bytecode";
   let description = [{
-    Builds one deterministic, pointer-free design bytecode image while leaving
-    source simulation.func operations intact for native lowering. Every
-    retained function must use the encoder's closed normalized legality set:
-    integer arith constants, arithmetic, bitwise, shifts, comparisons, select,
-    extensions/truncation/index casts; cf branches and switches; and the
-    explicitly implemented simulation value, aggregate, reference, state,
-    scheduling, suspension, call, formatting, and file operations. Any other
-    executable operation is rejected at that operation instead of being
-    silently omitted. Optional VPI reflection is emitted as a separate
-    DWARF-like database image.
+    Serializes the design into a pointer-free bytecode image while leaving
+    `simulation.func` operations intact for native lowering. Fails with a
+    diagnostic on any unsupported operation. Emits optional VPI and waveform
+    reflection data as a separate design database image.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -425,10 +439,10 @@ def PrepareRuntimeToLLVMPass
     : Pass<"prepare-runtime-to-llvm", "mlir::ModuleOp"> {
   let summary = "Prepare runtime ownership, embedded design, and LLVM byte globals";
   let description = [{
-    Validates the explicit little-endian 32-bit or 64-bit target layout and
-    runtime buffer ownership, materializes embedded design descriptors, and
-    reserves deterministic byte-global symbols. Runtime operations and types
-    remain available for inspection. Run before convert-runtime-to-llvm.
+    Validates a little-endian 32-bit or 64-bit target layout and runtime buffer
+    ownership, materializes embedded design descriptors, and reserves
+    byte-global symbols. Leaves runtime operations intact for inspection before
+    `convert-runtime-to-llvm`.
   }];
   let dependentDialects = [
     "talos::runtime::TalosRuntimeDialect",
@@ -440,10 +454,10 @@ def ConvertRuntimeToLLVMPass
     : Pass<"convert-runtime-to-llvm", "mlir::ModuleOp"> {
   let summary = "Convert prepared runtime operations and types to the LLVM C ABI";
   let description = [{
-    Converts runtime operations and function/CFG boundary types, and emits
-    exact external C declarations and ABI out-parameter storage. Requires
-    prepare-runtime-to-llvm. The convert-talos-runtime-to-llvm pipeline
-    composes preparation and conversion for callers that need both stages.
+    Converts runtime operations and function/CFG boundary types to LLVM IR,
+    emitting external C declarations and out-parameter storage. Requires
+    `prepare-runtime-to-llvm`; use the `convert-talos-runtime-to-llvm` pipeline
+    to run both together.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                           "talos::schedule::ScheduleDialect",
@@ -452,22 +466,24 @@ def ConvertRuntimeToLLVMPass
 
 def MaterializeRuntimeByteGlobalsPass
     : Pass<"materialize-runtime-byte-globals", "mlir::ModuleOp"> {
-  let summary = "Emit immutable byte globals remaining after reachability";
+  let summary = "Emit read-only byte globals remaining after reachability";
+  let description = [{
+    Defines LLVM constant byte arrays for embedded design, bytecode, schema,
+    and reflection blobs still referenced after symbol pruning.
+  }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                           "talos::schedule::ScheduleDialect"];
 }
 
 def MaterializeTalosNativeEvalGroupsPass
     : Pass<"talos-materialize-native-eval-groups", "mlir::ModuleOp"> {
-  let summary = "Materialize certified native activation bodies and boundary state";
+  let summary = "Materialize native activation group bodies and boundary state";
   let description = [{
-    Expands certified executor calls in LLVM dialect after value-domain routes
-    are specialized and the canonical bytecode fallback is frozen. Preserves
-    activation predicates and publishes SSA state at retained boundaries.
-    Run before computing the final native partition manifest. The coroutine
-    conversion runs the same materializer in
-    materialize-native-eval-group-bodies, which lowers schedule actions and
-    verifies the eval call closure before promoting residual groups.
+    Expands planned evaluator calls in LLVM dialect after two-state routes are
+    specialized and bytecode is encoded, preserving activation predicates and
+    publishing state at retained boundaries. Run before computing the final
+    native partition manifest; `materialize-native-eval-group-bodies` runs the
+    same materializer inside finalization.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "mlir::arith::ArithDialect",
@@ -479,6 +495,10 @@ def MaterializeTalosNativeEvalGroupsPass
 def FoldNativeScalarValuesPass
     : Pass<"fold-native-scalar-values", "talos::sim::SimFuncOp"> {
   let summary = "Fold SSA values proved constant by scoped scalar evolution";
+  let description = [{
+    Uses scoped scalar evolution to replace loop- and branch-determined scalar
+    SSA values with constants before native lowering.
+  }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                           "mlir::arith::ArithDialect"];
 }
@@ -503,11 +523,9 @@ def PrepareNativeLLVMFunctionsPass
     : Pass<"prepare-native-llvm-functions", "mlir::ModuleOp"> {
   let summary = "Publish native LLVM function ABIs and shared runtime symbols";
   let description = [{
-    Requires materialize-native-processes. Serializes shared globals and
-    runtime declarations and replaces every func.func with an LLVM function
-    shell. Function bodies may still contain arithmetic, control-flow and
-    Schedule operations. Caches immutable ABI and symbol inputs for the
-    following llvm.func-anchored conversion.
+    Requires `materialize-native-processes`. Emits shared globals and runtime
+    declarations, replaces each `func.func` with an LLVM function shell, and
+    caches ABI and symbol tables for parallel `llvm.func` body conversion.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "talos::native::NativeDialect"];
@@ -517,10 +535,9 @@ def ConvertNativeFunctionBodyPass
     : Pass<"convert-native-function-body-to-llvm", "mlir::LLVM::LLVMFuncOp"> {
   let summary = "Convert one prepared native function body to LLVM";
   let description = [{
-    Run nested under llvm.func after prepare-native-llvm-functions. Workers
-    own their type converters and mutate only their function, using the
-    published ABI and locked symbol index. MLIR schedules functions in
-    parallel unless threading is disabled.
+    Runs nested under `llvm.func` after `prepare-native-llvm-functions`. Each
+    worker converts only its own function using the shared ABI and symbol index
+    so MLIR can process functions in parallel.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "mlir::math::MathDialect",
@@ -529,13 +546,11 @@ def ConvertNativeFunctionBodyPass
 
 def MaterializeNativeGroupPromotionReadinessPass
     : Pass<"materialize-native-group-promotion-readiness", "mlir::ModuleOp"> {
-  let summary = "Materialize exact knownness queries for planned native groups";
+  let summary = "Materialize known-state queries for planned native groups";
   let description = [{
-    Consumes the typed domain inventory on the private group latch array.
-    Each domain is the exact union of existing member certificates; querying
-    it changes no runnable owner or member proof. Native ranked materialization
-    invokes the same phase after planning its code-size chunks, before the
-    reverse dependency index and unknown-write publication are built.
+    Builds readiness checks from the domain records on the group latch array so
+    a native group can test whether its member roots are two-state known without
+    changing owner proofs.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "mlir::arith::ArithDialect",
@@ -546,14 +561,12 @@ def MaterializeNativeGroupPromotionReadinessPass
 
 def MaterializeNativePromotionRangeIndexPass
     : Pass<"materialize-native-promotion-range-index", "mlir::ModuleOp"> {
-  let summary = "Materialize verified reverse dependencies for native proofs";
+  let summary = "Materialize reverse dependency tables for native two-state proofs";
   let description = [{
-    Consumes typed kernel, group, route and NBA proof dependencies after native
-    specialization. Defines the declared invalidation/recheck hooks and their
-    immutable interval tables. Large bounded indexes additionally use compact
-    buckets for narrow queries; wide queries retain the interval lookup. The
-    coroutine conversion invokes this same materializer before publishing
-    unknown-plane writes.
+    Consumes kernel, group, route, and NBA proof dependencies after native
+    specialization and emits the invalidation/recheck hooks and interval tables
+    used when an unknown bit is written. Large tables add compact buckets for
+    narrow queries while wide queries keep interval lookup.
   }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "talos::native::NativeDialect"];
@@ -740,16 +753,14 @@ def LowerNativeStateAccessPass
     address through a typed plane pointer: native passes before this point
     see a plane's accesses only as typed operations.
 
-    Also replaces schedule.nba.acc.address with llvm.mlir.addressof of its
-    record, and schedule.nba.acc.load/store with an LLVM load or store at the
-    field's byte offset in the record layout: the four-state
-    talos_rt_generated_nba_accumulator_256, or with two-state, the same
-    record without its X/Z field. Fails on any other use of a record's
-    address, and on an X/Z field access in the two-state layout: a two-state
-    build removes those before this point. Replaces schedule.nba.index.load/
-    store with a whole-word, 8-byte aligned LLVM access of the index global,
-    and fails on a function's llvm.mlir.addressof of an index global. Runs
-    first in finalize-native-functions.
+    Also replaces `schedule.nba.acc.address` with `llvm.mlir.addressof` of its
+    record, and `schedule.nba.acc.load`/`store` with an LLVM load or store at
+    the field's byte offset in the four-state NBA accumulator layout (or, with
+    `two-state`, the same layout without its X/Z field). Fails on any other use
+    of a record's address, and on an X/Z field access in the two-state layout.
+    Replaces `schedule.nba.index.load`/`store` with a whole-word, 8-byte aligned
+    LLVM access of the index global, and fails on `llvm.mlir.addressof` of an
+    index global. Runs first in `finalize-native-functions`.
   }];
   let options = [
     Option<"twoState", "two-state", "bool", /*default=*/"false",
@@ -763,12 +774,12 @@ def WeightNativeClockedGuardsPass
     : Pass<"weight-native-clocked-guards", "mlir::LLVM::LLVMFuncOp"> {
   let summary = "Weight the guards of clocked kernels for block layout";
   let description = [{
-    In an llvm.func with the clocked_kernel eval role, gives each one-sided
-    guard (ClockedGuardArmAnalysis) branch_weights that predict the bypass of
-    its arm, so code generation lays the arm out of the fall-through path. A
-    two-sided update testing the kernel's entry condition gets the direction
-    most one-sided guards of that condition take, when they agree clearly.
-    Branches that already carry weights keep them.
+    In an `llvm.func` with the `clocked_kernel` eval role, gives each one-sided
+    guard `branch_weights` that predict bypassing its arm, so code generation
+    lays the arm out of the fall-through path. A two-sided update testing the
+    kernel's entry condition gets the direction most one-sided guards of that
+    condition take, when they agree clearly. Branches that already carry weights
+    keep them.
 
     The weights are 16:1, below LLVM's predictable-branch threshold on
     purpose: they order blocks without making LLVM treat the branch as
@@ -816,10 +827,9 @@ def ConvertPreparedSimProcessesToLLVMCoroutinesPass
            "mlir::ModuleOp"> {
   let summary = "Lower simulation processes to switched-resume LLVM coroutines";
   let description = [{
-    Builds a deterministic target-layout canonical process frame, lowers only
-    semantic suspension terminators to switched-resume LLVM coroutine points,
-    and fully converts packed values, typed runtime operations, functions,
-    arithmetic, and control flow without unrealized conversion casts.
+    Builds target-layout process frames, lowers suspension terminators to
+    switched-resume LLVM coroutine points, and converts packed values, runtime
+    operations, functions, arithmetic, and control flow to LLVM IR.
   }];
   let dependentDialects = [
     "talos::runtime::TalosRuntimeDialect",
@@ -900,12 +910,12 @@ def TalosSimMaterializeClockedControlPass
 
 def TalosSimBuildComputeGraphPass
     : Pass<"talos-sim-build-compute-graph", "talos::sim::SimDesignOp"> {
-  let summary = "Derive descriptor-range summaries and a deterministic schedule";
+  let summary = "Derive descriptor-range summaries and the event-region compute graph";
   let description = [{
-    Propagates stable descriptor provenance through SSA and CFG edges, computes
-    interprocedural bit-range mod/ref summaries, assigns fixed continuation,
-    timing, and NBA sites, and derives the late fragment compute graph. The
-    graph is diagnostic compiler metadata, not the primary simulation IR.
+    Propagates descriptor handles through SSA and CFG edges, computes
+    interprocedural bit-range mod/ref summaries, assigns continuation, timing,
+    and NBA sites, and attaches the event-region compute graph used by later
+    scheduling and native lowering passes.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -925,12 +935,12 @@ def TalosSimBuildComputeGraphPass
 
 def PrepareSynchronousNativeTasksPass
     : Pass<"prepare-synchronous-native-tasks", "mlir::ModuleOp"> {
-  let summary = "materialize ordinary native bodies for non-suspending tasks";
+  let summary = "Materialize ordinary native bodies for non-suspending tasks";
   let description = [{
-    Selected class tasks get an ordinary native function body after bytecode
-    encoding and before canonical native frame preparation. The complete call
-    closure must exclude timing controls, process control and foreign calls.
-    Original task activations and their fallback frames remain canonical.
+    Gives selected class tasks whose call closure contains no timing controls,
+    process control, or foreign calls an ordinary native function body after
+    bytecode encoding and before native frame preparation. The original task
+    activations remain available for fallback execution.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -942,11 +952,13 @@ def PrepareSynchronousNativeTasksPass
 }
 
 def PrepareNativeScheduleInputsPass : Pass<"prepare-native-schedule-inputs", "mlir::ModuleOp"> {
-  let summary = "prepare native schedule inputs";
+  let summary = "Validate target layout and prepare native schedule inputs";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Empty phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Validates the LLVM data layout and native storage layouts, materializes
+    embedded design metadata, builds the native state plane layout, and
+    preserves partition manifests on the module before lowering erases
+    `simulation.design`. For bytecode-only designs, emits the minimal runtime
+    shell and root spawn helper.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -959,11 +971,12 @@ def PrepareNativeScheduleInputsPass : Pass<"prepare-native-schedule-inputs", "ml
   ];
 }
 def PrepareNativeProcessFramesPass : Pass<"prepare-native-process-frames", "mlir::ModuleOp"> {
-  let summary = "prepare native process frames";
+  let summary = "Analyze and record native process coroutine frames";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    State phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Materializes native state planes, scheduler globals, and runtime ABI
+    declarations, computes target-layout coroutine frames and table-process
+    candidates for each suspending process in parallel, and records the frame
+    checkpoints used to verify ABI stability across native passes.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -976,11 +989,12 @@ def PrepareNativeProcessFramesPass : Pass<"prepare-native-process-frames", "mlir
   ];
 }
 def PrepareNativeManagedRootsPass : Pass<"prepare-native-managed-roots", "mlir::ModuleOp"> {
-  let summary = "prepare native managed roots";
+  let summary = "Materialize native NBA accumulators, clock plans, and GC roots";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Schedule phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Prepares synchronous native task calls, materializes generated NBA
+    accumulators and periodic clock plans, computes schedule ranks and
+    unmanaged-process marks, and instruments live managed values as GC roots
+    across process suspensions.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -993,11 +1007,11 @@ def PrepareNativeManagedRootsPass : Pass<"prepare-native-managed-roots", "mlir::
   ];
 }
 def PrepareNativeFragmentsPass : Pass<"prepare-native-fragments", "mlir::ModuleOp"> {
-  let summary = "prepare native fragments";
+  let summary = "Lower packed types and materialize direct activation fragments";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    EvalVariants phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Erases unused observer bindings, assigns unknown-summary root indices,
+    threads runtime statuses, lowers packed simulation values, and materializes
+    direct activation fragments and their four-/two-state route shells.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1010,11 +1024,11 @@ def PrepareNativeFragmentsPass : Pass<"prepare-native-fragments", "mlir::ModuleO
   ];
 }
 def PlanNativeExecutableNodesPass : Pass<"schedule-plan-native-executable-nodes", "mlir::ModuleOp"> {
-  let summary = "plan native executable schedule nodes";
+  let summary = "Assign ranked schedule nodes for each process and continuation";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Ownership phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Collects the entry and per-continuation schedule ranks, actor slots,
+    bytecode fallback continuations, and fusion-group assignments for every
+    suspending process.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1027,11 +1041,12 @@ def PlanNativeExecutableNodesPass : Pass<"schedule-plan-native-executable-nodes"
   ];
 }
 def MaterializeNativeProcessesPass : Pass<"materialize-native-processes", "mlir::ModuleOp"> {
-  let summary = "materialize native processes";
+  let summary = "Materialize native process coroutines, spawn helpers, and eval plan";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Resolved phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Emits the generated evaluator plan (falling back to the generic scheduler if
+    LLVM-level eligibility checks fail), builds process activation and spawn
+    helpers, lowers remaining NBA stages, and converts simulation processes to
+    LLVM coroutines.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1045,11 +1060,11 @@ def MaterializeNativeProcessesPass : Pass<"materialize-native-processes", "mlir:
 }
 
 def PlanNativeStatePass : Pass<"schedule-plan-native-state", "mlir::ModuleOp"> {
-  let summary = "schedule plan native state";
+  let summary = "Plan native state access and NBA root policies";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Inputs phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Inspects VPI capabilities, procedural overrides, observers, and power
+    updates to classify storage and net roots as direct, guarded, or generic
+    and determine whether continuous contribution history must be retained.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1062,11 +1077,11 @@ def PlanNativeStatePass : Pass<"schedule-plan-native-state", "mlir::ModuleOp"> {
   ];
 }
 def PlanNativeActorsPass : Pass<"schedule-plan-native-actors", "mlir::ModuleOp"> {
-  let summary = "schedule plan native actors";
+  let summary = "Plan native actor slots and AOT eligibility";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Frames phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Computes AOT eligibility, assigns static actor slots, identifies dynamic or
+    runtime-checkpoint actors, and determines whether the design qualifies for
+    a closed native evaluation island.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1079,11 +1094,11 @@ def PlanNativeActorsPass : Pass<"schedule-plan-native-actors", "mlir::ModuleOp">
   ];
 }
 def PlanNativeSchedulePass : Pass<"convert-simulation-to-native-schedule", "mlir::ModuleOp"> {
-  let summary = "convert simulation to native schedule";
+  let summary = "Plan native static fanout, NBA staging, and periodic clocks";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Captures phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Selects static state, fanout, NBA, and control capabilities for the design,
+    builds the static fanout and NBA staging plans, and pairs periodic clock
+    generators with their schedule plans.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1096,11 +1111,11 @@ def PlanNativeSchedulePass : Pass<"convert-simulation-to-native-schedule", "mlir
   ];
 }
 def PlanNativeEvalOwnershipPass : Pass<"schedule-plan-native-eval-ownership", "mlir::ModuleOp"> {
-  let summary = "schedule plan native eval ownership";
+  let summary = "Assign evaluator ownership across direct fragments and groups";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Fragments phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Maps direct activation fragments and fused bodies to evaluator owners,
+    identifies convergence groups and runtime-checkpoint boundaries, and checks
+    whether the generated evaluator covers every required fanout target.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1113,11 +1128,12 @@ def PlanNativeEvalOwnershipPass : Pass<"schedule-plan-native-eval-ownership", "m
   ];
 }
 def ResolveNativeEvalSchedulePass : Pass<"schedule-resolve-native-eval", "mlir::ModuleOp"> {
-  let summary = "schedule resolve native eval";
+  let summary = "Resolve the ranked native evaluator schedule and transactions";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    ExecutableNodes phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Orders executable schedule nodes, resolves the ranked native evaluator plan
+    and ready-set transitions, verifies deferred owner ordering, and promotes
+    single-pass or forward-only convergence owners out of iterative
+    re-evaluation.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1132,14 +1148,11 @@ def ResolveNativeEvalSchedulePass : Pass<"schedule-resolve-native-eval", "mlir::
 def AdmitNativeStartedOwnersPass : Pass<"schedule-admit-native-started-owners", "mlir::ModuleOp"> {
   let summary = "Create single-wait eval owners already waiting at their continuation";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline after
-    schedule-resolve-native-eval. Marks each eval owner that waits at one
-    signal event control for its whole life, with an entry that only computes
-    values, `schedule.native.started_at` (and
-    `schedule.native.time_zero_activation` for an always_comb-shaped owner in
-    a static eval island). Its spawn then creates it already waiting there
-    (IEEE 1800-2023 4.7, 9.2.2.2). Optional: without it every owner takes its
-    ordinary first activation.
+    Runs after `schedule-resolve-native-eval`. Marks each eval owner that has a
+    pure entry and waits at one signal event control for its whole life using
+    `schedule.native.started_at` (and `schedule.native.time_zero_activation`
+    for an `always_comb`-shaped owner in a static eval island). Its spawn then
+    creates it already waiting there (IEEE 1800-2023 4.7, 9.2.2.2).
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -1151,7 +1164,12 @@ def AdmitNativeStartedOwnersPass : Pass<"schedule-admit-native-started-owners", 
 def ConvertNativeScheduleActionsToLLVMPass
     : Pass<"convert-native-schedule-actions-to-llvm", "mlir::ModuleOp"> {
   let summary =
-      "Expand verified executable scheduling actions into the native ABI";
+      "Expand native scheduling actions into LLVM memory and runtime operations";
+  let description = [{
+    Lowers `schedule` ready-set, NBA-batch, and dispatch actions into LLVM IR
+    while preserving ready-set update order and publication boundaries
+    (IEEE 1800-2023 4.3, 4.5--4.7).
+  }];
   let dependentDialects = ["talos::schedule::ScheduleDialect",
                            "mlir::LLVM::LLVMDialect",
                            "mlir::arith::ArithDialect",
@@ -1159,11 +1177,15 @@ def ConvertNativeScheduleActionsToLLVMPass
                            "talos::native::NativeDialect"];
   let options = [Option<
       "coalesce", "coalesce", "bool", "true",
-      "Combine unobservable pending-set updates before physical expansion">];
+      "Combine unobservable pending-set updates before expansion">];
 }
 def LowerNativeWordRegionsPass
     : Pass<"convert-schedule-word-regions", "mlir::ModuleOp"> {
-  let summary = "Lower proven word regions without scalarizing packed values";
+  let summary = "Inline schedule word regions into their enclosing CFG";
+  let description = [{
+    Splices each `schedule.word.region` body into its enclosing function CFG and
+    replaces `schedule.word.yield` with branches to the following block.
+  }];
   let dependentDialects = ["mlir::cf::ControlFlowDialect"];
 }
 

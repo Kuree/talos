@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
       });
 
   TranslateToMLIRRegistration importSDF(
-      "import-sdf", "import an IEEE 1800-2017 Clause 32 SDF delay file",
+      "import-sdf", "import an IEEE 1800-2023 Clause 32 SDF delay file",
       [](llvm::SourceMgr &sourceMgr,
          MLIRContext *context) -> OwningOpRef<Operation *> {
         const llvm::MemoryBuffer *buffer = sourceMgr.getMemoryBuffer(1);

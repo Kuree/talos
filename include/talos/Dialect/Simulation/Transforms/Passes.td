@@ -7,17 +7,13 @@ include "mlir/Pass/PassBase.td"
 
 def TalosSimCompileRandomPlansPass
     : Pass<"talos-sim-compile-random-plans"> {
-  let summary = "Compile parameterized random arithmetic into exact Boolean plans";
+  let summary = "Compile parameterized random constraints into Boolean sampling plans";
   let description = [{
-    Appends a compiled sampling plan to every exact random solve and cyclic
-    sample program nested under the anchor, including typed IEEE arithmetic
-    and numeric real coordinates. Constraint lowering emits the residual
-    programs; the lowering pipeline runs this pass on each function right
-    after it. Existing compiled bundles are retained. Compiler Z3 performs all
-    bit blasting; native, bytecode and WASM targets only bind inputs and sample
-    exact ranks. Unsupported expressions are diagnosed instead of retaining an
-    incomplete search or interpreting floating arithmetic with integral
-    semantics.
+    Appends a compiled sampling plan to each random solve and cyclic sample
+    program, including IEEE floating-point arithmetic and real coordinates. Runs
+    per function right after constraint lowering; existing plans are kept. Z3
+    bit-blasts at compile time so native, bytecode, and Wasm targets only bind
+    inputs and sample ranks. Unsupported expressions fail with a diagnostic.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
@@ -25,22 +21,37 @@ def TalosSimCompileRandomPlansPass
 def TalosSimSpecializeWaitsPass
     : Pass<"talos-sim-specialize-waits", "talos::sim::SimDesignOp"> {
   let summary = "Use ordinary waits for stable virtual interface members";
+  let description = [{
+    Replaces dynamic virtual-interface signal waits with direct waits on the
+    underlying signal when the virtual interface binding is constant (IEEE
+    1800-2023 25.9).
+  }];
   let dependentDialects = ["mlir::cf::ControlFlowDialect", "mlir::arith::ArithDialect"];
 }
 
 def TalosSimSimplifyBodiesPass
     : Pass<"talos-sim-simplify-bodies", "talos::sim::SimDesignOp"> {
   let summary =
-      "Simplify semantic bodies using sparse bits and dense memory SSA facts";
+      "Simplify simulation bodies using sparse bit and dense memory analyses";
+  let description = [{
+    Eliminates redundant termination polls, folds known bit operations, and
+    simplifies local memory accesses within each simulation function using
+    demanded-bit, logic-bit, and dense source-memory analyses.
+  }];
   let options = [Option<
       "vpi", "vpi", "std::string", "\"full\"",
-      "External observation/mutation contract: off, read, or full">];
+      "VPI observability mode: off, read, or full">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
 def TalosSimUnrollBoundedLoopsPass
     : Pass<"talos-sim-unroll-bounded-loops", "talos::sim::SimFuncOp"> {
   let summary = "Unroll small constant-trip, non-suspending CFG loops";
+  let description = [{
+    Unrolls constant-trip, non-suspending loops whose estimated unrolled cost
+    fits within `maximum-loop-size`, exposing constant indices and straight-line
+    combinational logic to later passes.
+  }];
   let options = [Option<"maximumLoopSize", "maximum-loop-size", "uint64_t", "16384",
                         "Maximum simplified weighted cost per complete loop nest "
                         "before packed expansion (zero disables unrolling)">];
@@ -50,16 +61,13 @@ def TalosSimUnrollBoundedLoopsPass
 
 def TalosSimMarkBoundedLoopsPass
     : Pass<"talos-sim-mark-bounded-loops", "talos::sim::SimFuncOp"> {
-  let summary = "Record the termination proof for bounded induction loops";
+  let summary = "Record termination marks for bounded induction loops";
   let description = [{
-    Marks every constant-induction, non-suspending CFG loop whose exit is proven
-    in closed form, including loops the unroller refused to replicate because
-    their trip count or body size exceeded its budget. The mark carries no
-    iteration count. The only IR change is restoring a latch block that
-    canonicalization folded away, and only where that proves a loop
-    (createProvenDedicatedLatches). The mark lets schedule-group classification
-    distinguish such a loop from an unbounded control loop, which IEEE
-    1800 12.7.6 describes as able to hang the event scheduler.
+    Marks every constant-induction, non-suspending CFG loop whose exit is proved
+    in closed form, including loops too large to unroll. Restores a dedicated
+    latch block only where needed to prove the loop. Schedule classification
+    uses the mark to distinguish bounded loops from unbounded loops that can
+    stall the event scheduler (IEEE 1800-2023 12.7.6).
   }];
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect"];
@@ -67,20 +75,17 @@ def TalosSimMarkBoundedLoopsPass
 
 def TalosSimAnnotateSteadyUnknownPass
     : Pass<"talos-sim-annotate-steady-unknown", "talos::sim::SimDesignOp"> {
-  let summary = "Record the storage bits expected to hold X/Z in steady state";
+  let summary = "Record storage bits expected to hold X/Z in steady state";
   let description = [{
-    Sets `simulation.steady_unknown` on each storage declaration with bits
-    that hold X/Z once the design runs (SteadyUnknownAnalysis; IEEE
-    1800 6.8, Table 6-7): fields a design never assigns, and bits that
-    the repeating writes fill only with such bits or X/Z. The fact is a
-    guess the generated unknown summary validates at run time: a root whose
-    unknown plane matches it exactly lets gated copies load those bits as a
-    constant X. A writable VPI contract records nothing. Run on the
-    canonical design, before bytecode encoding freezes the processes the
-    fact covers.
+    Sets `simulation.steady_unknown` on each storage declaration with bits that
+    stay X/Z once the design runs (IEEE 1800-2023 6.8, Table 6-7): fields never
+    assigned and bits written only from such bits or X/Z. The generated unknown
+    summary checks this mask at run time so gated copies can load those bits as
+    a constant X. Records nothing under writable VPI. Run before bytecode
+    encoding.
   }];
   let options = [Option<"vpi", "vpi", "std::string", "\"full\"",
-                        "External observation/mutation contract: off, read, or full">];
+                        "VPI observability mode: off, read, or full">];
   let statistics = [Statistic<"numRoots", "roots",
                               "Storage roots with bits that stay X/Z">,
                     Statistic<"numBits", "bits", "Bits that stay X/Z">];
@@ -89,20 +94,18 @@ def TalosSimAnnotateSteadyUnknownPass
 
 def TalosSimMarkContributionMirrorsPass
     : Pass<"talos-sim-mark-contribution-mirrors", "talos::sim::SimDesignOp"> {
-  let summary = "Record the drivers whose contribution slot equals their net";
+  let summary = "Record drivers whose contribution slot equals their net";
   let description = [{
-    Sets `simulation.contribution_mirrors_net` on each driver declaration
-    that ContributionMirrorAnalysis proves to be the lone strong contribution
-    to every bit it drives, on a wire that nothing can force or release, with
-    only immediate drives of constant slices (IEEE 1800-2023 6.6.1, Table
-    6-2). Such a slot always equals the net bits, so the runtime reads the net
-    in its place and native drives skip the store. A writable VPI contract
-    records nothing: it can force any net (38.34), and release must then
-    restore the drivers' values (10.6.2). Run on the canonical design, before
-    bytecode encoding records the fact in the image.
+    Sets `simulation.contribution_mirrors_net` on each driver declaration proved
+    to be the lone strong contribution to every bit it drives, on a wire that
+    nothing can force or release, with only immediate constant-slice drives
+    (IEEE 1800-2023 6.6.1, Table 6-2). The runtime can then read the net in its
+    place and native drives can skip storing the contribution slot. Records
+    nothing under writable VPI, which can force any net (38.34) and later
+    release it (10.6.2). Run before bytecode encoding.
   }];
   let options = [Option<"vpi", "vpi", "std::string", "\"full\"",
-                        "External observation/mutation contract: off, read, or full">];
+                        "VPI observability mode: off, read, or full">];
   let statistics = [Statistic<"numDrivers", "drivers",
                               "Drivers whose slot mirrors their net">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
@@ -139,18 +142,15 @@ def TalosSimInsertGCPollsPass
   let description = [{
     Under polled collection, compiled code exposes its managed values to the
     collector only at `simulation.gc.safepoint` polls and at calls that may
-    reach one. Allocation records pressure but never collects; the heap
-    reclaims at polls, between activations, and at designated schedule points.
-    IEEE 1800 8.29 leaves the timing of reclamation to the
-    implementation.
+    reach one. Allocation records pressure without collecting; the heap
+    reclaims at polls, between activations, and at designated schedule points
+    (IEEE 1800-2023 8.29 leaves reclamation timing to the implementation).
 
-    The pass places a poll before the first allocation of every block on a
-    control-flow cycle that avoids each suspension returning to the scheduler,
-    before every allocating call that may re-enter its caller, and at the entry
-    of every allocating DPI export, so garbage between two collection
-    opportunities stays bounded. Every call into compiled code that cannot
-    reach a poll is marked `simulation.gc_poll_free`, and the module is marked
-    `gc.polled`; root instrumentation then registers managed values
+    Places a poll before the first allocation of every block on a control-flow
+    cycle that does not suspend, before every allocating call that may re-enter
+    its caller, and at the entry of every allocating DPI export. Marks calls
+    that cannot reach a poll `simulation.gc_poll_free` and marks the module
+    `simulation.gc_polled` so root instrumentation registers managed values
     only where a collection can observe them. Rerunning the pass adds nothing.
   }];
   let statistics = [
@@ -170,10 +170,9 @@ def TalosSimPruneOwnUpdateWaitsPass
     what such a procedure watches, `schedule.own_updates_ignored_wait` tells the
     runtime to compare the process of each update with the one that waits,
     which needs the runtime scheduler. This pass leaves out of the wait each
-    part of a variable that ProcessWriteAnalysis proves to be written by the
-    process alone, and removes the attribute if no own update can reach what is
-    left. A process whose wait has nothing left returns, as one without inputs
-    does.
+    part of a variable written by the process alone, and removes the attribute
+    if no own update can reach what is left. A process whose wait has nothing
+    left returns, as one without inputs does.
 
     A value that an application puts on such a part does not start the process
     either, as the block does not wait for what it writes (9.2.2.2.1 b).
@@ -188,7 +187,7 @@ def TalosSimPruneOwnUpdateWaitsPass
     before a copy of a variable can take the place of the variable in a wait.
   }];
   let options = [Option<"vpi", "vpi", "std::string", "\"off\"",
-                        "External observation/mutation contract">];
+                        "VPI observability mode: off, read, or full">];
   let statistics = [Statistic<"numStaticWaits", "static-waits",
                               "Waits that no own update can reach any more">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
@@ -198,30 +197,26 @@ def TalosSimRefineContinuousSensitivityPass
     : Pass<"talos-sim-refine-continuous-sensitivity", "talos::sim::SimDesignOp"> {
   let summary = "Wait only for the bits that combinational processes read";
   let description = [{
-    Narrow change watches for stateless, single-writer continuous assignments
-    under IEEE 1800 10.3.2. Sparse handle provenance bounds every RHS load;
-    dense must-definition analysis proves the store executes before suspension.
-    Dynamic selections retain their entire static parent range. Port-copy
-    cohorts retain their existing watches.
+    Narrows change watches for stateless, single-writer continuous assignments
+    (IEEE 1800-2023 10.3.2) when handle analysis bounds every RHS load and dense
+    analysis proves the store executes before suspension. Dynamic selections
+    keep their full static parent range, and port-copy cohorts keep their
+    watches.
 
-    An always_comb or always_latch procedure waits for all that its text reads,
-    also in branches that are never taken, and for the longest static prefix of
-    a select (IEEE 1800 9.2.2.2.1, 11.5.3). Where RedundantWakeupAnalysis
-    proves that nothing can see an extra run, the wait leaves out bits that the
-    remaining body cannot read. The same holds for a continuous assignment with
-    branches.
+    An `always_comb` or `always_latch` procedure waits for everything its text
+    reads, including untaken branches, and for the longest static prefix of a
+    select (IEEE 1800-2023 9.2.2.2.1, 11.5.3). Where an extra run is proved
+    unobservable, the wait drops bits the remaining body cannot read; the same
+    applies to branching continuous assignments.
 
-    A wait changes only if it covers all that the process reads. It keeps one
-    watch for each watch that it had: the smallest view, one packed range or one
-    aggregate, that has all needed bits. A change between them runs the process
-    once more, which nothing can see. A watch for each part would instead cost a
-    wakeup for each part when all change. Only where the design writes two parts
-    and what is between them separately does each part get its own watch.
-    Requires VPI off and closed, unambiguous storage bindings. Run before
-    compute-graph construction, after executable simplification.
+    A wait changes only if it covers every bit the process reads, keeping one
+    watch per original watch (the smallest packed range or aggregate covering
+    the needed bits) unless the design writes two parts and the gap between
+    them separately. Requires VPI off and unambiguous storage bindings. Run
+    after simplification and before compute-graph construction.
   }];
   let options = [Option<"vpi", "vpi", "std::string", "\"full\"",
-                        "External observation/mutation contract">];
+                        "VPI observability mode: off, read, or full">];
   let statistics = [Statistic<"numRefined", "refined",
                               "Continuous processes with narrower wakeups">,
                     Statistic<"numNarrowed", "narrowed",
@@ -232,6 +227,11 @@ def TalosSimRefineContinuousSensitivityPass
 def TalosSimThreadSuspensionPass
     : Pass<"talos-sim-thread-suspension", "talos::sim::SimFuncOp"> {
   let summary = "Thread promoted SSA state through suspension continuations";
+  let description = [{
+    Passes SSA values that stay live across a suspending terminator as explicit
+    continuation operands so each resumed activation receives its live state
+    without relying on cross-suspension dominance.
+  }];
   let options = [
     Option<"specializeHandleTails", "specialize-handle-tails", "bool", "false",
            "Expose edge-specific static references before graph construction">,
@@ -284,6 +284,11 @@ def TalosSimPrivateArgumentCopiesPass
 def TalosSimResolveCallerRegionsPass
     : Pass<"talos-sim-resolve-caller-regions", "talos::sim::SimDesignOp"> {
   let summary = "Resolve the executing thread's region for subroutines and their procedural children";
+  let description = [{
+    Propagates Active vs. Reactive execution region membership across
+    subroutine calls and spawned procedural children so timing controls and
+    nonblocking updates target the caller's region (IEEE 1800-2023 4.4.2, 24.3).
+  }];
 }
 
 def TalosSimSymbolDCEPass
@@ -310,10 +315,9 @@ def TalosSimSCCPPass
     : Pass<"talos-sim-sccp", "talos::sim::SimDesignOp"> {
   let summary = "Propagate constants across simulation code-unit boundaries";
   let description = [{
-    Runs MLIR sparse conditional constant propagation independently within
-    isolated simulation code units and deterministically exchanges constants
-    across direct calls, process spawns, and returns until reaching a fixed
-    point.
+    Runs MLIR sparse conditional constant propagation within each simulation
+    code unit and exchanges constants across direct calls, process spawns, and
+    returns until a fixed point is reached.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -422,26 +426,22 @@ def TalosSimCoalesceContinuousDriversPass
     : Pass<"talos-sim-coalesce-continuous-drivers", "talos::sim::SimDesignOp"> {
   let summary = "Merge continuous assignments to adjacent slices of one net";
   let description = [{
-    Continuous-assignment processes that drive adjacent, disjoint static
-    slices of one plain strong wire (for example the per-bit assignments of a
-    generate loop, IEEE 1800-2023 27.4) become one process with one driver of
-    the combined slice (10.3.2, 4.7; per-bit resolution of one strong
-    contribution is unchanged, 6.6.1), also on port-collapsed nets (23.3.3.7)
-    unless a member reads a collapsed alias of the run. Within the merged
-    process a member
-    that reads a slice another member drives takes that member's value,
-    unless VPI may deposit (38.34) or the design may force (10.6.2).
-    Continuous assignments to adjacent slices of one variable (6.5) merge
-    into one store, except under VPI mutation. Branching bodies, such as
-    `?:` (11.4.11), are if-converted when every conditionally executed
-    operation is pure and cannot trap or produce poison, so that evaluating
-    the unchosen operand has no side effect or run-time error (11.3.5). The
-    concatenated narrow slices become word operations when they are
-    isomorphic bit lanes: contiguous reads, extracts or reads through one
-    view, broadcasts, constants, bitwise operations, two-state bit selects,
-    four-state `?:` lanes (as one per-bit logic.bitwise_mux) and transposed
-    reductions, in words of at most 64 bits. Requires no extended VCD
-    ($dumpports) and an unscheduled design.
+    Merges continuous-assignment processes driving adjacent, disjoint static
+    slices of one plain strong wire (such as per-bit assignments from a
+    generate loop, IEEE 1800-2023 27.4) into one process and one driver
+    (10.3.2, 4.7, 6.6.1), including on port-collapsed nets (23.3.3.7) unless a
+    member reads a collapsed alias of the run. Within a merged process, a
+    member reading another member's slice takes that value unless VPI may
+    deposit (38.34) or the design may force (10.6.2). Continuous assignments to
+    adjacent slices of one variable (6.5) merge similarly except under writable
+    VPI.
+
+    Pure, trap-free branching bodies such as `?:` (11.4.11, 11.3.5) are
+    if-converted. Isomorphic bit lanes (contiguous reads, extracts, broadcasts,
+    constants, bitwise ops, two-state bit selects, four-state `?:` via
+    `logic.bitwise_mux`, and transposed reductions) are widened into word
+    operations up to 64 bits. Requires no extended VCD (`$dumpports`) and an
+    unscheduled design.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                            "mlir::arith::ArithDialect",
@@ -452,7 +452,7 @@ def TalosSimCoalesceContinuousDriversPass
   ];
   let options = [
     Option<"vpi", "vpi", "std::string", "\"full\"",
-           "External observation/mutation contract: off, read, or full">
+           "VPI observability mode: off, read, or full">
   ];
 }
 
@@ -460,53 +460,28 @@ def TalosSimForwardCopyProcessesPass
     : Pass<"talos-sim-forward-copy-processes", "talos::sim::SimDesignOp"> {
   let summary = "Substitute single-driver continuous assignments into readers";
   let description = [{
-    A pure continuous assignment (or port copy) to a net or design-lifetime
-    variable with no other writer, no dynamic access and no observer of its
-    own is evaluated by its
-    readers instead (IEEE 1800 10.3.2, 4.9.1, 4.7, 4.3, 6.6.1,
-    9.2.2.2.1, 9.4.2): reads become views of the operands or clones of the
-    expression, waits watch the operands, and the assignment process becomes
-    dead. A variable's copy must start unconditionally once during root
-    initialization; reads during initialization keep its declaration default.
-    Safe, fixed-root short-circuit expression arms are normalized to selects
-    within the existing expression-cloning budget, preserving X/Z and leaving
-    effects conditional. Unknown aliases and final observers retain any
-    potentially observed root. The operands must be transient-free (each
-    blocking writer stores each bit at most once per activation; nonblocking
-    writers publish at most once per NBA window, including across zero delays
-    and event waits), or every affected reader
-    must be a combinational reader whose extra evaluations have no visible
-    effect, including any transients observed downstream (4.3). Expression
-    waiters require the same proof, since an operand can change without an
-    event of the expression (9.4.2). Cycles of transient-producing readers
-    cannot establish that proof. Complete disjoint strong partitions also
-    forward two-state packed values, using unsigned packed bit positions
-    (6.6.1, 11.4.12, 11.8.1).
+    Substitutes pure single-driver continuous assignments and port copies to
+    nets or design-lifetime variables with no dynamic access or external
+    observer directly into their readers (IEEE 1800-2023 4.3, 4.7, 4.9.1,
+    6.6.1, 9.2.2.2.1, 9.4.2, 10.3.2): reads become views or clones of the RHS,
+    waits watch the operands, and the copy process becomes dead. Safe
+    short-circuit arms are normalized to selects within the cloning budget
+    while preserving X/Z. Operands must be transient-free (at most one write
+    per bit per activation or NBA window), or every affected reader must be
+    combinational with no observable effect from extra evaluations. Complete
+    disjoint strong partitions also forward two-state packed values (6.6.1,
+    11.4.12, 11.8.1).
 
-    A separate final-report proof can discard a deferred assertion's report
-    effects when its predicate passes for every settled two-state value.
-    Only complete exclusive undelayed continuous equations are expanded;
-    arbitrary cutpoints and bounded exhaustive evaluation overapproximate
-    their inputs. The original predicate reads must refresh on resumption
-    and be covered by the original change wait. Canonical private queue
-    flushing and a Postponed callback gate ensure every transient failure
-    flushes before reporting (16.4-16.4.2). Talos's non-suspending activation
-    segments run atomically (an allowed event granularity under 4.6-4.7), so
-    the monitor rearms its wait before another activation publishes a change.
-    Captured argument evaluation must
-    be effect-free. This does not substitute a settled equation for an Active
-    load; other reports and existing flushes remain. Unknown mutation,
-    observation or control effects retain the existing report path.
-    With an explicit closed-model contract, an inductive never-Z proof checks
-    actual variable defaults and every publication, including delayed NBA
-    payloads and partial writes. Disjoint casez labels can then lose their
-    multiple-match check while retaining X, no-match checks and all possible
-    Z paths (6.8, 7.2.2, 7.4.5/Table 7-1, 12.5.1, 12.5.3). Nets and external inputs
-    remain conservative. Both report proofs require a closed model: all host
-    mutation must be inventoried by the executable compilation. The pass leaves
-    designs with frozen compute graphs, plans, effect summaries, fragment ABIs
-    or native frame certificates unchanged, including copy CFG normalization.
-    Requires VPI off.
+    In closed models, a separate pass-level proof can remove a deferred
+    assertion's final report when its predicate holds for every settled
+    two-state value of its undelayed continuous equations (16.4--16.4.2), while
+    keeping active loads, flushes, and other reports intact.
+
+    With `closed-model`, an inductive never-Z proof over variable defaults and
+    writes also lets disjoint `casez` labels drop their multiple-match check
+    while keeping X, no-match, and possible-Z checks (6.8, 7.2.2, 7.4.5,
+    12.5.1, 12.5.3). Requires VPI off and leaves designs with an existing
+    compute graph or native schedule plans unchanged.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                            "mlir::arith::ArithDialect",
@@ -520,7 +495,7 @@ def TalosSimForwardCopyProcessesPass
   ];
   let options = [
     Option<"closedModel", "closed-model", "bool", "false",
-           "All model mutation is represented in the design (closed executable)">,
+           "Assume all model mutation is represented in the design">,
     Option<"census", "census", "bool", "false",
            "Only report the candidates">,
     Option<"maximumRounds", "maximum-rounds", "unsigned", "8",
@@ -533,15 +508,12 @@ def TalosSimForwardCopyProcessesPass
 def TalosSimDevirtualizeClassCallsPass
     : Pass<"talos-sim-devirtualize-class-calls",
            "talos::sim::SimDesignOp"> {
-  let summary = "Resolve exact and monomorphic managed-class dispatches";
+  let summary = "Resolve known and monomorphic class method dispatches";
   let description = [{
-    Tracks exact non-null dynamic classes through allocation, checked casts,
-    and shallow copies, and computes closed-world monomorphic targets for
-    final or non-overridden hierarchies. Virtual function calls with a uniquely
-    resolved effective method are rewritten to ordinary simulation calls so
-    standard call-graph optimization and inlining can see them. Potentially
-    null receivers retain virtual dispatch on a guarded null path. Existing
-    direct class calls are normalized to the same call representation.
+    Tracks non-null dynamic classes through allocation, checked casts, and
+    shallow copies, and finds monomorphic targets in final or non-overridden
+    hierarchies. Rewrites uniquely resolved virtual calls to direct simulation
+    calls while keeping a guarded virtual path for potentially null receivers.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -555,12 +527,11 @@ def TalosSimDevirtualizeClassCallsPass
 
 def TalosSimPruneVPIInventoryPass
     : Pass<"talos-sim-prune-vpi-inventory", "talos::sim::SimDesignOp"> {
-  let summary = "Remove VPI inventory when no design database can read it";
+  let summary = "Remove VPI reflection metadata when no design database reads it";
   let description = [{
-    Erases the relation and definition records of the VPI object model, and the
-    expression and definition-member declarations that only they name.
-    Only the serialized design database reads them. Run this only without a VPI
-    profile; a waveform dump in the design keeps the inventory.
+    Erases VPI object-model relation and definition records, along with
+    expression and member declarations referenced only by them. Run only when
+    VPI is disabled; waveform dumps keep the metadata they need.
   }];
 }
 
@@ -699,17 +670,16 @@ def TalosSimEliminateDeadCapturesPass
            "talos::sim::SimDesignOp"> {
   let summary = "Remove unused private simulation entry arguments";
   let description = [{
-    Solves argument liveness across direct call and spawn boundaries, then
+    Solves argument liveness across direct call and spawn boundaries and
     removes dead private captures and formals from functions, processes, and
-    all of their invocation sites. Context arguments and externally observable
-    or otherwise opaque ABIs are retained conservatively.
+    invocation sites. Keeps context arguments and externally observable ABIs.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
   ];
   let options = [
     Option<"missedRemarks", "missed-remarks", "bool", "false",
-           "Emit developer remarks for conservatively pinned ABIs">
+           "Emit remarks for pinned ABIs">
   ];
 }
 
@@ -719,18 +689,16 @@ def TalosSimEliminateDeadBoundariesPass
   let summary = "Remove dead private simulation function boundaries and calls";
   let description = [{
     Solves whole-design demand across direct function arguments, results,
-    calls, returns, and process spawns. Dead private ABI positions are removed
-    in lockstep at every boundary, and calls to discardable zero-time
-    functions are erased when none of their results are demanded. Context
-    arguments and externally observable or otherwise opaque ABIs are retained
-    conservatively.
+    calls, returns, and process spawns. Removes dead private ABI positions at
+    every boundary and erases calls to discardable zero-time functions whose
+    results are unused. Keeps context arguments and externally observable ABIs.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
   ];
   let options = [
     Option<"missedRemarks", "missed-remarks", "bool", "false",
-           "Emit developer remarks for conservatively pinned ABIs">
+           "Emit remarks for pinned ABIs">
   ];
 }
 
@@ -738,13 +706,11 @@ def TalosSimInlinePass
     : Pass<"talos-sim-inline", "talos::sim::SimDesignOp"> {
   let summary = "Propagate control and inline profitable zero-time calls";
   let description = [{
-    Uses MLIR's SCC inliner for CFG/SSA transformation while Talos owns
-    simulation legality, specialization profitability, hierarchy retention,
-    growth budgets, and deterministic optimization-level presets. Calls that
-    transitively carry process control are mandatory at every optimization
-    level; ordinary calls remain subject to the selected profitability preset.
-    With `synchronous-tasks`, an enable of a task that never suspends becomes
-    a call of a function copy of the task first (IEEE 1800-2023 13.3).
+    Uses MLIR's SCC inliner with Talos legality checks, growth budgets, and
+    optimization-level presets. Calls that transitively carry process control
+    are always inlined; ordinary calls follow the selected preset. With
+    `synchronous-tasks`, enabling a task that never suspends becomes a call to
+    a function copy of the task (IEEE 1800-2023 13.3).
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

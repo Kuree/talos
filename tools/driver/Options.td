@@ -20,7 +20,7 @@ def version : Flag<["--"], "version">,
 def emit_slang : Flag<["-"], "emit-slang">, Group<Action_Group>,
   HelpText<"Emit elaborated Slang dialect MLIR after SystemVerilog import">;
 def emit_bindings : Flag<["-"], "emit-bindings">, Group<Action_Group>,
-  HelpText<"Emit deterministic elaborated configuration and bind selections">;
+  HelpText<"Emit elaborated configuration and bind selections">;
 def E : Flag<["-"], "E">, Group<Action_Group>,
   HelpText<"Run only the SystemVerilog preprocessor">;
 def preprocess : Flag<["--"], "preprocess">, Alias<E>,
@@ -36,7 +36,7 @@ def emit_sim : Flag<["-"], "emit-sim">, Group<Action_Group>,
 def schedule_format_EQ : Joined<["--"], "schedule-format=">,
   HelpText<"Schedule inspection format: mlir or json">;
 def emit_schedule : Flag<["-"], "emit-schedule">, Group<Action_Group>,
-  HelpText<"Emit deterministic compute-graph and event-region diagnostics">;
+  HelpText<"Emit the compute graph and event-region schedule">;
 def c : Flag<["-"], "c">, Group<Action_Group>,
   HelpText<"Emit a relocatable object for the selected target">;
 def emit_llvm : Flag<["-"], "emit-llvm">, Group<Action_Group>,
@@ -44,7 +44,7 @@ def emit_llvm : Flag<["-"], "emit-llvm">, Group<Action_Group>,
            "wide loads past writes in it on AArch64: compile it with "
            "-mllvm -disable-cgp-select2branch">;
 def emit_dpi_header : Flag<["--"], "emit-dpi-header">, Group<Action_Group>,
-  HelpText<"Emit exact C prototypes for DPI imports and exports">;
+  HelpText<"Emit C prototypes for DPI imports and exports">;
 def print_resource_dir : Flag<["--"], "print-resource-dir">, Group<Action_Group>,
   HelpText<"Print the Talos resource directory and exit">;
 def print_host_c_runtime : Flag<["--"], "print-host-c-runtime">,
@@ -74,13 +74,13 @@ def dump_ir_path_EQ : Joined<["--"], "dump-ir-path=">,
   HelpText<"Destination of --dump-ir-before/--dump-ir-after (.mlirbc for bytecode)">;
 def fallback_report_EQ : Joined<["--"], "fallback-report=">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>, MetaVarName<"<file>">,
-  HelpText<"Write one JSON line to <file> for each executor or cohort that leaves the tier-1 path, and why">;
+  HelpText<"Write one JSON line to <file> for each process or cohort that falls back from the generated native schedule, and why">;
 def explain_scheduler : Flag<["--"], "explain-scheduler">,
   Group<Diagnostic_Group>,
   HelpText<"Print what turns off the generated clock scheduler for the whole design: each process and the reason">;
 def debug_check_wakeups : Flag<["--"], "debug-check-wakeups">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
-  HelpText<"Verify at the end of each time slot that every signal wait has exactly one deliverer and that none lost its wake-up; the generated clock loop then ends each slot in the runtime, so a fault of the loop built without this option can stay hidden. A group of processes close to its size limit can be cut differently with this option. Reports no process that generated code runs too often, such as one that it runs forever within one time slot">;
+  HelpText<"Verify at each time slot that every signal wait has one deliverer and misses no wake-up (forces slot ends through the runtime and may change process grouping; does not catch infinite same-slot loops)">;
 def debug_native_execution_counts : Flag<["--"], "debug-native-execution-counts">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
   HelpText<"Instrument generated native function entries and print counts at exit">;
@@ -98,16 +98,16 @@ def two_state : Flag<["--"], "two-state">, Group<Compilation_Group>,
   HelpText<"Use two-state integral computation and storage (X/Z and initial values become zero)">;
 def upf : JoinedOrSeparate<["--"], "upf">, Group<Compilation_Group>,
   MetaVarName<"<file.upf>">,
-  HelpText<"Execute UPF power intent after elaborated Slang IR import">;
+  HelpText<"Apply UPF power intent to the elaborated design">;
 def saif_EQ : Joined<["--"], "saif=">, Group<Compilation_Group>,
   MetaVarName<"<output.saif>">,
-  HelpText<"Write SAIF activity; TG is estimated against a settled zero-delay reference">;
+  HelpText<"Write SAIF switching activity to <output.saif>">;
 def saif_input_EQ : Joined<["--"], "saif-input=">, Group<Compilation_Group>,
   MetaVarName<"<forward.saif>">,
   HelpText<"Configure activity mappings or library conditions with forward SAIF">;
 def upf_allow_hdl_expressions : Flag<["--"], "upf-allow-hdl-expressions">,
   Group<Compilation_Group>,
-  HelpText<"Allow direct HDL references in switch expressions (extension to IEEE 1801 6.22)">;
+  HelpText<"Allow direct HDL references in switch expressions (extension to IEEE 1801-2018 6.22)">;
 def upf_assume_powered_inputs : Flag<["--"], "upf-assume-powered-inputs">,
   Group<Compilation_Group>,
   HelpText<"Initialize UPF root inputs FULL_ON instead of standard OFF (compatibility mode)">;
@@ -122,7 +122,7 @@ def thinlto_cache_dir_EQ : Joined<["--"], "thinlto-cache-dir=">,
   HelpText<"Store reusable native ThinLTO objects in <dir>">;
 def vpi_EQ : Joined<["--"], "vpi=">, Group<Compilation_Group>,
   MetaVarName<"<off|read|full>">, Values<"off,read,full">,
-  HelpText<"Select VPI capability (optimized native executables elide provably unused read access)">;
+  HelpText<"Select VPI access level: off, read, or full">;
 def execution_tier_EQ : Joined<["--"], "execution-tier=">,
   Group<Compilation_Group>, MetaVarName<"<native|bytecode>">,
   Values<"native,bytecode">,
@@ -175,10 +175,10 @@ def coverage_prefix_map_EQ : Joined<["--"], "coverage-prefix-map=">,
   HelpText<"Rewrite source path prefixes in coverage schemas">;
 def pulse_reject_percent_EQ : Joined<["--"], "pulse-reject-percent=">,
   Group<Compilation_Group>, MetaVarName<"<0..100>">,
-  HelpText<"Set the global Clause 30.7 path-pulse reject percentage">;
+  HelpText<"Set the global path-pulse reject percentage (IEEE 1800-2023 30.7)">;
 def pulse_error_percent_EQ : Joined<["--"], "pulse-error-percent=">,
   Group<Compilation_Group>, MetaVarName<"<0..100>">,
-  HelpText<"Set the global Clause 30.7 path-pulse error percentage">;
+  HelpText<"Set the global path-pulse error percentage (IEEE 1800-2023 30.7)">;
 def pulse_style_EQ : Joined<["--"], "pulse-style=">,
   Group<Compilation_Group>, MetaVarName<"<onevent|ondetect>">,
   Values<"onevent,ondetect">,

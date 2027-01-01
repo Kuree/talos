@@ -74,7 +74,7 @@ export const STAGES = [
     label: 'Coverage',
     flag: null,
     kind: 'coverage',
-    blurb: 'Line, toggle, and functional coverage from the latest run.',
+    blurb: 'Line, toggle, functional, assertion, and FSM coverage from the latest run.',
   },
 ];
 

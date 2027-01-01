@@ -7,29 +7,26 @@ include "mlir/Pass/PassBase.td"
 
 def TalosSimVerifyComputeGraphPass
     : Pass<"talos-sim-verify-compute-graph", "talos::sim::SimDesignOp"> {
-  let summary = "Verify fragment ABI, range summaries, and region schedules";
+  let summary = "Verify fragment ABIs, range summaries, and region schedules";
   let description = [{
-    Checks the persistent late-analysis metadata independently of the builder:
-    dense node IDs, valid descriptor-range effects and edges, complete event
-    regions, unique region membership, fixed site targets, and fragment ABI
-    records. This pass is also usable on reloaded simulation IR.
+    Verifies the compute graph independently of its builder: dense node IDs,
+    valid descriptor-range effects and edges, complete event regions, unique
+    region membership, fixed site targets, and fragment ABI records. Can also be
+    run on reloaded simulation IR.
   }];
 }
 
 def TalosSimMaterializeGraphRegionsPass
     : Pass<"talos-sim-materialize-graph-regions",
            "talos::sim::SimDesignOp"> {
-  let summary = "Materialize verified compute regions as coarse native kernels";
+  let summary = "Materialize compute regions as coarse native kernels";
   let description = [{
-    Coarsens adjacent acyclic groups into deterministic macro tasks while
-    retaining their fine compute-fragment IDs as bytecode, VPI, and
-    deoptimization boundaries. Convergence and control-loop groups remain
-    explicit kernel boundaries. Whole kernels receive greedy worker-lane
-    placement so later native lowering can generate persistent lane functions
-    without repartitioning semantic fragments. The pass also freezes exact
-    physical-trigger groups, exclusive owner/ready-bit identities, Tier 1/2/3
-    ownership, mixed-tier root barriers, and inductive two-state promotion
-    closures for native lowering.
+    Merges adjacent acyclic groups into coarse tasks while keeping fine
+    fragment IDs as bytecode, VPI, and fallback boundaries. Convergence and
+    control-loop groups stay separate kernels. Assigns whole kernels to worker
+    lanes and records physical trigger groups, owner/ready-bit assignments,
+    native vs. runtime scheduler ownership, mixed-owner root barriers, and
+    two-state promotion closures for native lowering.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -45,13 +42,11 @@ def TalosSimSpecializeStaticStateNBAPass
            "talos::sim::SimDesignOp"> {
   let summary = "Plan guarded direct static state and fixed-root NBA";
   let description = [{
-    Consumes the final verified compute graph and records a revision-coupled
-    specialization plan for fixed storage roots. Integer and logic roots no
-    wider than the configured limit receive direct or guarded state policy
-    and actor read/write dependencies. Every eligible fixed-storage NBA root
-    receives a canonical commit order independent of the direct-state width
-    policy. The pass does not clone or otherwise rewrite executable coroutine
-    bodies.
+    Consumes the compute graph and records a specialization plan for fixed
+    storage roots. Integer and logic roots within `max-packed-width` receive a
+    direct or guarded state policy and actor read/write dependencies. Every
+    eligible fixed-storage NBA root receives a commit order independent of the
+    direct-state width limit. Does not clone or rewrite process bodies.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -69,12 +64,10 @@ def TalosSimPlanStaticSuperstepPass
            "talos::sim::SimDesignOp"> {
   let summary = "Plan a guarded fixed-actor native AOT superstep";
   let description = [{
-    Consumes the final verified single-worker compute graph and records a typed,
-    revision-coupled superstep candidate with a fixed actor inventory. Native
-    lowering combines the candidate with its complete AOT eligibility analysis
-    and suppresses it when later ABI or operation checks require a hybrid
-    schedule. The runtime activates an accepted plan only while the VPI
-    environment remains clean.
+    Consumes the single-worker compute graph and records a superstep candidate
+    over its fixed actor set. Native lowering combines this candidate with AOT
+    eligibility checks and drops it when later ABI or operation checks require a
+    hybrid schedule. At run time the plan runs only while VPI state stays clean.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -88,13 +81,12 @@ def TalosSimPlanStaticSuperstepPass
 def TalosSimFuseComputeFragmentsPass
     : Pass<"talos-sim-fuse-compute-fragments",
            "talos::sim::SimDesignOp"> {
-  let summary = "Plan conservative static compute-fragment fusion";
+  let summary = "Plan static compute-fragment fusion";
   let description = [{
-    Groups native single-worker suspension fragments with identical direct
-    sensitivity into deterministic AOT execution batches. The pass consumes
-    the verified compute graph, rejects observable or control-sensitive
-    boundaries, and records only typed fusion metadata; bytecode continuation
-    boundaries and the executable CFG remain unchanged.
+    Groups single-worker suspension fragments with identical direct sensitivity
+    into AOT execution batches. Rejects observable or control-sensitive
+    boundaries and records fusion metadata without changing bytecode
+    continuation boundaries or the CFG.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect"
@@ -226,13 +218,12 @@ def PlanCombinationalStatementsPass
 def TalosSimMaterializeComputeFusionPass
     : Pass<"talos-sim-materialize-compute-fusion",
            "talos::sim::SimDesignOp"> {
-  let summary = "Fuse proven-adjacent process activations into one body";
+  let summary = "Fuse adjacent process activations into one body";
   let description = [{
-    Consumes verified static body-fusion metadata and combines eligible
-    root-created processes with the same direct sensitivity into one simulation
-    function. The pass preserves the graph's deterministic activation order,
-    rewrites root spawn captures, and invalidates the consumed compute graph so
-    it can be rebuilt from the fused executable CFG.
+    Consumes body-fusion metadata and combines root-created processes with the
+    same direct sensitivity into one simulation function while preserving
+    activation order. Rewrites root spawn captures and invalidates the compute
+    graph so it can be rebuilt from the fused CFG.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -372,7 +363,13 @@ def TalosSimForwardActivationStatePass
 
 def OptimizeNativeWordsPass
     : Pass<"schedule-optimize-native-words", "mlir::ModuleOp"> {
-  let summary = "Prove independent packed lanes and form native word regions";
+  let summary = "Widen independent packed lanes into native word regions";
+  let description = [{
+    Detects bounded loops whose iterations operate on independent packed bit or
+    word lanes, widens them into word-wide operations wrapped in
+    `schedule.word.region`, and predicates simple branches within
+    `predication-operation-budget`.
+  }];
   let options = [Option<"predicationOperationBudget",
       "predication-operation-budget", "uint64_t", "262144",
       "Maximum operations cloned for predication retries per function">];
@@ -383,7 +380,11 @@ def OptimizeNativeWordsPass
 
 def OptimizeNativeAggregatesPass
     : Pass<"schedule-optimize-native-aggregates", "::talos::sim::SimFuncOp"> {
-  let summary = "Forward proved SSA array elements before packed lowering";
+  let summary = "Forward SSA array elements before packed lowering";
+  let description = [{
+    Forwards known element stores to subsequent loads on SSA unpacked arrays
+    before packed lowering expands array storage.
+  }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                           "mlir::arith::ArithDialect"];
   let options = [Option<"evalOnly", "eval-only", "bool", "false",
@@ -391,7 +392,11 @@ def OptimizeNativeAggregatesPass
 }
 def PrepareNativeAggregatesPass
     : Pass<"schedule-prepare-native-aggregates", "mlir::ModuleOp"> {
-  let summary = "Optimize native SSA arrays with concurrent function passes";
+  let summary = "Optimize native SSA arrays across functions in parallel";
+  let description = [{
+    Runs `schedule-optimize-native-aggregates` concurrently across eligible
+    simulation functions in the module.
+  }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                           "mlir::arith::ArithDialect"];
 }
@@ -399,30 +404,50 @@ def PrepareNativeAggregatesPass
 def PlanNativeTransfersPass
     : Pass<"schedule-plan-native-transfers", "mlir::ModuleOp"> {
   let summary = "Expose ordered capture-copy activations before specialization";
+  let description = [{
+    Identifies simple capture-copy processes so they can share transfer kernels
+    and skip full coroutine lowering.
+  }];
   let dependentDialects = ["talos::schedule::ScheduleDialect"];
 }
 def ShareNativeTransfersPass
     : Pass<"schedule-share-native-transfers", "mlir::ModuleOp"> {
-  let summary = "Share transfer implementations with identical canonical capture ABIs";
+  let summary = "Share transfer implementations with identical capture ABIs";
+  let description = [{
+    Deduplicates transfer activations that share the same capture layout and
+    operation shape into one shared implementation.
+  }];
   let dependentDialects = ["talos::schedule::ScheduleDialect"];
 }
 def PrepareNativeTransferKernelsPass
     : Pass<"schedule-prepare-native-transfer-kernels", "mlir::ModuleOp"> {
-  let summary = "Prepare selected transfer kernels for native representation lowering";
+  let summary = "Prepare selected transfer kernels for native lowering";
+  let description = [{
+    Emits callable kernel shells for planned capture-copy transfers ahead of
+    native representation lowering.
+  }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                            "talos::schedule::ScheduleDialect",
                            "mlir::cf::ControlFlowDialect"];
 }
 def CoalesceNativeReadyPass
     : Pass<"schedule-coalesce-native-ready", "mlir::ModuleOp"> {
-  let summary = "Combine exact pending-set updates before physical expansion";
+  let summary = "Combine pending-set updates before expansion";
+  let description = [{
+    Merges adjacent ready-set bit updates targeting the same word within a
+    ready region before expansion into LLVM memory operations.
+  }];
   let dependentDialects = ["talos::schedule::ScheduleDialect",
                            "mlir::arith::ArithDialect"];
 }
 def CacheNativePureConesPass
     : Pass<"schedule-cache-pure-cones", "mlir::ModuleOp"> {
   let summary =
-      "Cache bounded pure native cones by complete scalar input snapshots";
+      "Cache bounded pure native cones by scalar input snapshots";
+  let description = [{
+    Memoizes large pure scalar cones whose operation count falls between
+    `minimum-cost` and `maximum-cost` using per-thread single-entry caches.
+  }];
   let dependentDialects = ["mlir::LLVM::LLVMDialect",
                            "mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect"];
@@ -434,14 +459,18 @@ def CacheNativePureConesPass
                         "Maximum per-thread cache records">];
 }
 def AnnotateCompactNativeNBAPass : Pass<"schedule-annotate-compact-nba", "mlir::ModuleOp"> {
-  let summary = "Propagate selected native NBA proofs to their consuming operations";
+  let summary = "Propagate native NBA metadata to consuming operations";
+  let description = [{
+    Attaches planned compact NBA layout metadata to the operations that stage
+    or commit nonblocking assignments.
+  }];
 }
 def SpecializeNativeCapturesPass : Pass<"schedule-specialize-native-captures", "mlir::ModuleOp"> {
-  let summary = "schedule specialize native captures";
+  let summary = "Specialize unique process captures to constant design lookups";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Actors phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Replaces process capture arguments proved to hold one fixed storage or net
+    descriptor with direct context lookups, exposing constant handles to
+    static-state and NBA lowering.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -453,11 +482,10 @@ def SpecializeNativeCapturesPass : Pass<"schedule-specialize-native-captures", "
   ];
 }
 def MarkCleanNativeNBAPass : Pass<"schedule-mark-clean-native-nba", "mlir::ModuleOp"> {
-  let summary = "schedule mark clean native nba";
+  let summary = "Mark NBA sites eligible for clean guarded specialization";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    Roots phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Annotates static NBA sites inside guarded native bodies that can use direct
+    accumulation without full runtime publication while the guard holds.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
@@ -473,13 +501,12 @@ def ThinNativeGCCollectionsPass
   let summary = "Keep one designated GC collection per periodic clock cycle";
   let description = [{
     Runs after the generated periodic schedule is materialized. A function
-    whose designated collection points follow edges of proven periodic clocks
-    keeps only the point after the rising edge of the clock with the shortest
-    period; every other point of that function, including those at slot
-    ends, is removed and reports success. The heap then reclaims deferred
-    allocation pressure once per cycle (IEEE 1800 8.29 leaves the timing
-    of reclamation to the implementation). Functions without periodic points
-    keep all of theirs.
+    whose designated collection points follow edges of periodic clocks keeps
+    only the point after the rising edge of the clock with the shortest period;
+    every other point of that function, including those at slot ends, is
+    removed and reports success. The heap then reclaims deferred allocation
+    pressure once per cycle (IEEE 1800-2023 8.29 leaves reclamation timing to
+    the implementation). Functions without periodic points keep all of theirs.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::cf::ControlFlowDialect"];
@@ -489,10 +516,11 @@ def LowerNativeGCCollectionsPass
     : Pass<"schedule-lower-gc-collections", "mlir::ModuleOp"> {
   let summary = "Lower designated GC collection points to the runtime dialect";
   let description = [{
-    Replaces each schedule.gc.collect with rt.gc.collect on its runtime
-    context and returns the runtime status bits. Runtime-to-LLVM conversion
-    then calls the runtime, which collects only when pressure is pending. A
-    point guarded by an edge runs only in slots where that edge occurred.
+    Replaces each `schedule.gc.collect` with `runtime.gc.collect` on its
+    runtime context and returns the runtime status bits. Runtime-to-LLVM
+    conversion then calls the runtime, which collects only when pressure is
+    pending. A point guarded by an edge runs only in slots where that edge
+    occurred.
   }];
   let dependentDialects = ["talos::runtime::TalosRuntimeDialect",
                            "mlir::arith::ArithDialect",
@@ -503,33 +531,26 @@ def VersionKnownActivationsPass
     : Pass<"schedule-version-known-activations", "mlir::ModuleOp"> {
   let summary = "Run activations on value planes while their gated reads are known";
   let description = [{
-    Gives each profitable nonsuspending native activation body a copy, entered
-    after one check at its entry finds the unknown summary bits clear for the
-    storage roots of its gated reads and known stores. In the copy a gated
-    read loads only its value plane, a known store writes only its value
-    plane, and a value the bit-precise analysis proves known although its
-    operands may hold X/Z elsewhere takes its two-state view; every other
-    read and store keeps both planes, so the copy performs the same effects
-    with the same values (IEEE 1800 4.3, 6.3.1, 11.4). A failed check
-    runs the original four-state body. A copy of an already guarded variant
-    uses a static profitability estimate: residual unknown-plane savings must
-    exceed twice the estimated guard work plus copied executable work of
-    operations earning no residual savings. Facts from the outer proof earn
-    no additional savings. Memory accesses are costed by the transferred value
-    width rather than the possible-address hull used by the proof.
-    Rejected whole-body copies remain eligible for smaller-region versioning.
-    With `segment-size`, the body is cut
-    into segments entered only at their first operation, each checked at its
-    own entry together with the private slots and live-in values its copy
-    relies on. With `checked-reads`, a read the check cannot cover is tested
-    where the copy loads it, and on X/Z the copy continues in the original
-    right after the same read, so no effect is repeated or skipped.
-    LocalUnknownAnalysis chooses the reads.
-    Packed net snapshots use sparse backward bit demand and dense preceding
-    write facts to check only observed entry bits; undriven Z holes stay exact
-    whenever observed (7.4.1, 6.7.1). Known publications additionally check the
-    old resolved bits; raw driver stores remain exact. Deferred/raw-only
-    writes revoke resolved overwrite facts (6.6.1).
+    Gives each profitable non-suspending native activation body a two-state
+    copy, entered when an entry check finds the unknown summary bits clear for
+    its gated reads and known stores. Inside the copy, gated reads load only
+    the value plane, known stores write only the value plane, and values proved
+    known take their two-state view; all other accesses keep both planes so
+    effects and values match (IEEE 1800-2023 4.3, 6.3.1, 11.4). A failed check
+    runs the original four-state body.
+
+    A copy of an already guarded variant is emitted only when residual
+    unknown-plane savings exceed twice the guard and unspecialized copy cost
+    (costed by transferred value width). Whole bodies rejected by the cost
+    model remain eligible for smaller-region versioning.
+
+    With `segment-size`, the body is split into segments checked at each
+    segment entry together with relied-upon private slots and live-ins. With
+    `checked-reads`, reads not covered by the entry check are tested at the
+    load, continuing in the original body right after the load on X/Z without
+    repeating or skipping effects. Packed net snapshots check only observed
+    entry bits while preserving undriven Z holes (IEEE 1800-2023 6.6.1, 6.7.1,
+    7.4.1).
   }];
   let options = [
     Option<"minimumBenefit", "minimum-benefit", "uint64_t", "64",
@@ -553,11 +574,11 @@ def VersionKnownRegionsPass
   let summary = "Run loops and straight-line regions on value planes when known";
   let description = [{
     Gives each profitable region of a native activation body a two-state copy,
-    entered after one check finds the region's four-state inputs known: its
-    logic live-ins and the locations its reads observe. A loop switches copies
-    at every header visit, so four-state iterations last only while an X/Z
-    input is live. Copies preserve every effect and its order, and an X/Z input
-    keeps the canonical four-state code (IEEE 1800 6.3.1, 11.4).
+    entered when a check finds the region's four-state inputs known: its logic
+    live-ins and the locations its reads observe. A loop switches copies at
+    each header visit, so four-state iterations last only while an X/Z input is
+    live. Copies preserve every effect and its order, and an X/Z input keeps
+    the four-state code (IEEE 1800-2023 6.3.1, 11.4).
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
                            "talos::schedule::ScheduleDialect",
@@ -566,11 +587,12 @@ def VersionKnownRegionsPass
 }
 
 def SpecializeNativeEvalPass : Pass<"schedule-specialize-native-eval", "mlir::ModuleOp"> {
-  let summary = "schedule specialize native eval";
+  let summary = "Materialize clean and two-state evaluator body variants";
   let description = [{
-    Runs as a module pass in the native scheduling pipeline. Requires the
-    CleanNBA phase of the preserved native frame and schedule analysis; this
-    preserves the canonical fallback ABI across native-only rewrites.
+    Clones clean evaluator bodies for writable VPI designs without procedural
+    overrides, materializes guarded two-state evaluator variants, and checks
+    that Active-handoff actors and their peers remain owned by the generated
+    evaluator.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
