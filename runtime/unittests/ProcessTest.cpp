@@ -31882,6 +31882,13 @@ TEST(Scheduler, CoordinatorRoundsAreCountedForTheOwnerThatRuns) {
     return runOwners([&](uint64_t round, int64_t) { return round % owners; },
                      most);
   };
+  // Without the option a process may run 10,000,000 times.
+  context->schedulerTime = 6;
+  const uint64_t byDefault = run(1, 20'000'000);
+  EXPECT_GE(byDefault, 9'975'000u);
+  EXPECT_LE(byDefault, 10'015'000u);
+  context->schedulerStatus = TALOS_RT_OK;
+  context->schedulerTime = 0;
   ASSERT_EQ(configure("--converge-limit=1048576"), TALOS_RT_OK);
   EXPECT_EQ(run(128, 128 * 700'000), 128u * 700'000);
   context->schedulerTime = 1;

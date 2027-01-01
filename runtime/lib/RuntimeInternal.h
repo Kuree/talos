@@ -4565,7 +4565,7 @@ struct talos_rt_context {
   // (SlotConvergence.h).
   static constexpr uint64_t kSlotWatchStart = 256;
   uint64_t schedulerSlotWatch = kSlotWatchStart;
-  uint64_t convergeLimit = 100'000'000;
+  uint64_t convergeLimit = 10'000'000;
   std::unique_ptr<SlotRuns> slotRuns;
   // Counts what may have changed something other than variables and nets
   // outside of a step of the scheduler, or may be seen from outside: code of

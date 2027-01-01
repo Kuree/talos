@@ -3,7 +3,9 @@
 // Processes that wake each other without a delay keep a simulation in one time
 // slot forever (IEEE 1800-2023 4.5: time advances only once every region of the
 // slot is empty). A process that runs more than --converge-limit times in one
-// slot ends the simulation with an error. It is a limit and no proof.
+// slot ends the simulation with an error. It is a limit and no proof. The
+// default, 10,000,000 runs, ends a small design after some seconds and leaves
+// room for a testbench that does much work without a delay.
 //
 // Independent processes never share a count, whatever tasks they call. Those
 // that one statement makes again and again do, since each runs only a few times
