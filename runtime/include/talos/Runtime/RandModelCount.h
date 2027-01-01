@@ -1110,9 +1110,7 @@ private:
     // its exact solutions. Only input facts may leave this circuit as literals.
     // New gates are appended past the cone and never enter its scratch.
     std::vector<CircuitID> frontier;
-    auto term = [&](CircuitID id) {
-      return cone.rewritten[id / 2] ^ (id & 1);
-    };
+    auto term = [&](CircuitID id) { return cone.rewritten[id / 2] ^ (id & 1); };
     for (uint32_t index : cone.order) {
       if (index == 0)
         continue;

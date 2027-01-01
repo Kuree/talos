@@ -1,11 +1,13 @@
 //===- RandomSamplerZ3.cpp - Compile exact parameterized sampling plans ---===//
 
-#include "../../runtime/lib/RandModelCount.h"
+#include "talos/Runtime/RandModelCount.h"
 #include "talos/Runtime/RandomSamplerPlan.h"
 #include "talos/Solver/ConstraintSolver.h"
 
 #ifdef TALOS_ENABLE_Z3
 #include "RandomRealZ3.h"
+#include "Z3Support.h"
+#include "llvm/ADT/bit.h"
 #include <algorithm>
 #include <functional>
 #include <map>
@@ -119,7 +121,8 @@ public:
             : Z3_mk_zero_ext(context, width - input.width, input.value);
     auto count = popcounts.find(input.value);
     if (count != popcounts.end()) {
-      unsigned needed = 32 - __builtin_clz(count->second.width);
+      unsigned needed = static_cast<unsigned>(
+          llvm::bit_width(static_cast<uint32_t>(count->second.width)));
       if (width >= needed && (!signedValue || input.width > needed))
         popcounts.emplace(result, count->second);
     }
@@ -230,7 +233,9 @@ public:
       return boolean(parity, width);
     }
     case TALOS_RT_RANDOM_COUNT_ONES_V1: {
-      unsigned countWidth = std::min(width, 32u - __builtin_clz(input.width));
+      unsigned countWidth =
+          std::min(width, static_cast<unsigned>(llvm::bit_width(
+                              static_cast<uint32_t>(input.width))));
       // A shared prefix sum takes linear construction work. Its low-to-high
       // order also lets equal partial counts share the same cofactor after
       // binding state and sampling a prefix of the input bits. The count
@@ -246,7 +251,9 @@ public:
     case TALOS_RT_RANDOM_CLOG2_V1: {
       // $clog2 is at most the input width, so select among indices only as
       // wide as that bound and zero-extend once, as for $countones.
-      unsigned indexWidth = std::min(width, 32u - __builtin_clz(input.width));
+      unsigned indexWidth =
+          std::min(width, static_cast<unsigned>(llvm::bit_width(
+                              static_cast<uint32_t>(input.width))));
       result = constant(0, indexWidth);
       Z3_ast lowerNonzero = Z3_mk_false(context);
       for (unsigned bit = 0; bit != input.width; ++bit) {
@@ -265,7 +272,8 @@ public:
       break;
     }
     if (opcode == TALOS_RT_RANDOM_COUNT_ONES_V1 &&
-        width >= 32u - __builtin_clz(input.width))
+        width >= static_cast<unsigned>(
+                     llvm::bit_width(static_cast<uint32_t>(input.width))))
       popcounts.emplace(result, input);
     return {result, width};
   }
@@ -324,7 +332,8 @@ public:
           continue;
         // Negative signed constants cannot equal a nonnegative count. Do not
         // apply the recurrence to a signed representation that can overflow.
-        unsigned needed = 32 - __builtin_clz(count->second.width);
+        unsigned needed = static_cast<unsigned>(
+            llvm::bit_width(static_cast<uint32_t>(count->second.width)));
         if (sign && commonWidth <= needed)
           continue;
         uint64_t value;
@@ -1685,6 +1694,9 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
   unsigned literalWords = wide ? read32(program + 24) : 0;
   if (literalWords > (programSize - literals) / 8)
     return std::nullopt;
+#ifdef TALOS_Z3_SINGLE_THREADED
+  std::lock_guard<std::mutex> z3Lock(detail::getZ3Mutex());
+#endif
   PlanBuilder builder;
   auto &f = builder.formula;
   std::vector<bool> boundary(size_t(width) + 1, false);

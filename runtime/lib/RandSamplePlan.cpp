@@ -2,12 +2,12 @@
 //----===//
 
 #include "RandSamplePlan.h"
-#include "RandModelCount.h"
 #include "RandSolveOrder.h"
 #include "RandSolveWeighted.h"
 #include "RandTrialSampler.h"
 #include "RealRandom.h"
 #include "RuntimeInternal.h"
+#include "talos/Runtime/RandModelCount.h"
 #include "talos/Runtime/RandomDomain.h"
 #include "talos/Runtime/RandomSamplerPlan.h"
 

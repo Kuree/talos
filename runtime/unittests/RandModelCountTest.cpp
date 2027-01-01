@@ -1,4 +1,4 @@
-#include "../lib/RandModelCount.h"
+#include "talos/Runtime/RandModelCount.h"
 
 #include "gtest/gtest.h"
 

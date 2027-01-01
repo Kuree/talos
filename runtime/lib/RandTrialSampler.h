@@ -23,7 +23,7 @@
 #ifndef TALOS_RUNTIME_LIB_RANDTRIALSAMPLER_H
 #define TALOS_RUNTIME_LIB_RANDTRIALSAMPLER_H
 
-#include "RandModelCount.h"
+#include "talos/Runtime/RandModelCount.h"
 #include "talos/Runtime/RandomSamplerPlan.h"
 
 #include <algorithm>
