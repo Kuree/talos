@@ -271,7 +271,7 @@ private:
   std::unordered_map<uint32_t, uint32_t> lexicalVariableOwners,
       lexicalVariableScopes;
 
-  // Referenced frozen values and frozen enum constants.
+  // Referenced constant values and enum constants.
   std::vector<uint8_t> frozenValueReferenced;
   std::unordered_set<uint32_t> frozenEnumConstants;
 

@@ -169,11 +169,10 @@ struct DynamicEvalNBAProofContext {
   ArrayRef<uint8_t> orderedRootClosed;
 };
 
-// The native pipeline owns one immutable proof inventory after fanout and
-// generated transitions are frozen. Compute record, root and semantic-site
-// summaries once, before any NBA call is rewritten. This preserves the ingress
-// checks and source order required by IEEE 1800-2023 4.6 and 10.4.2 without
-// rescanning the whole design for each enqueue.
+// Once fanout and generated transitions are fixed, compute record, root, and
+// site summaries once before rewriting any NBA call. This preserves ingress
+// checks and source order (IEEE 1800-2023 4.6, 10.4.2) without rescanning the
+// design per enqueue.
 struct DynamicEvalNBAProofAnalysis {
   struct RootSites {
     size_t count = 0, semanticCount = 0;

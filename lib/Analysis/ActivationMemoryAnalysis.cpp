@@ -169,7 +169,7 @@ public:
     if (inserted) {
       entry->second = std::make_unique<Ranges>();
       auto width = sim::getProvenanceSpan(type);
-      // An unrepresentable mask conservatively keeps every provenance lane.
+      // An unrepresentable mask conservatively keeps every storage lane.
       if (!width || !*width || *width > UINT_MAX)
         return {};
       // Each lane is a separate relation at every node that touches the

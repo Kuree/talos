@@ -2137,11 +2137,10 @@ LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
           if (read) {
             bits = load(builder, loc, frame, word.offset);
           } else {
-            // A logical page may contain private-only leaf words. The
-            // canonical summary indexes canonical payloads only; testing the
-            // canonical leaf also preserves mixed private/canonical words
-            // (IEEE 1800-2023 4.9.4, 10.4.2: coherent ownership at both
-            // levels).
+            // A logical page may contain private-only leaf words. The summary
+            // indexes shared canonical words only; checking the canonical leaf
+            // also covers mixed private/shared words (IEEE 1800-2023 4.9.4,
+            // 10.4.2).
             bits = loadNBAIndex(builder, loc, schedule::NBAIndex::DirtyRoots,
                                 word.canonicalWord);
           }

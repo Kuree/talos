@@ -49,8 +49,8 @@ struct ContainerHeader {
     AssociativeKeyLayout associativeKey;
     uint8_t inlineElements[sizeof(AssociativeKeyLayout)];
   };
-  // Exact immutable source descriptor for a boxed value. Zero means the box
-  // predates VPI metadata; it never means a type inferred from element storage.
+  // Source type descriptor ID for a boxed value. Zero means no VPI metadata
+  // was bound; the type is never inferred from element storage.
   uint64_t boxTypeID;
 };
 

@@ -1796,10 +1796,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     bytecodeActors.insert(function.getOperation());
   }
 
-  // Clause 31.9.1 accepts only whole direct terminals in this tranche, so a
-  // resource+descriptor key is the complete overlap index. Deduplicating here
-  // makes writer classification linear in graph effects rather than quadratic
-  // in the number of timing checks.
+  // Negative timing check lowering (IEEE 1800-2023 31.9.1) accepts only whole
+  // direct terminals, so a resource+descriptor key is the complete overlap
+  // index. Deduplicating here makes writer classification linear in graph
+  // effects rather than quadratic in the number of timing checks.
   DenseSet<uint64_t> runtimeObservedStorage;
   DenseSet<uint64_t> pathOutputs;
   bool unknownPathOutput = false;

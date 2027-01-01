@@ -7790,7 +7790,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // this loop through their descriptors. Bytecode and the runtime read
         // the canonical planes, so each step brings those up to date first
         // (IEEE 1800-2023 4.3, 4.5). Deoptimization revokes direct access to
-        // the planes, after which the canonical ones are authoritative.
+        // the private planes, restoring the canonical state planes as primary.
         // The first step that finds the planes apart suspends the writers
         // waiting beneath the run, then imports (SchedulerRunHold).
         if (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||

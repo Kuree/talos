@@ -490,9 +490,9 @@ void DesignPreparation::materializeCodeUnits() {
                                           : found->second;
   };
 
-  // A synthesized constructor has no semantic call operation on which to
-  // freeze its capture ABI. Attach the immutable path inventory directly to
-  // each new-class expression before its enclosing code unit is cloned.
+  // A synthesized constructor has no semantic call operation to carry its
+  // capture list. Attach the capture paths directly to each new-class
+  // expression before cloning its enclosing code unit.
   semanticRoot->walk([&](semantic::SVNewClassExpressionOp construct) {
     semantic::SVClassTypeOp classType = constructedClassFor(construct);
     Operation *source =
@@ -1861,7 +1861,7 @@ void DesignPreparation::materializeCodeUnits() {
     // Materialize declaration initializers before annotating calls. A walk is
     // not required to revisit operations inserted beneath the current node,
     // so doing both in one walk could leave calls in local initializers
-    // without their frozen callee contract.
+    // without callee metadata.
     unit.function.walk([&](semantic::SVVariableDeclStatementOp declaration) {
       auto symbol = semanticSymbols.find(
           declaration.getReferencedSymbol().getLeafReference());

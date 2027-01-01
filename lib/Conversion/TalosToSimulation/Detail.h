@@ -611,7 +611,7 @@ uint64_t stableCodeUnitID(::mlir::StringRef key);
 /// insertion cannot perturb coverage identities.
 std::string functionalSemanticIdentity(::mlir::Operation *operation);
 
-/// Stable nonzero v1 identity of a covergroup type.
+/// Stable nonzero schema ID of a covergroup type.
 uint64_t stableFunctionalTypeID(semantic::SVCovergroupTypeOp covergroup);
 
 /// Whether overriding a captured reference mutates design/static storage

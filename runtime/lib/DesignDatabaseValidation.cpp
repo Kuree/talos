@@ -1987,10 +1987,10 @@ bool DatabaseValidator::checkClassTypes() {
 }
 
 bool DatabaseValidator::checkNormalizedTypes() {
-  // Normalize the already validated DAG structurally, ignoring typedef
-  // spelling. A class child uses its canonical specialization, since generic
-  // siblings can share a lexical ClassDefn. Interned keys make repeated
-  // subgraphs and duplicate canonical builtin types exact, without recursion.
+  // Normalize the validated DAG structurally, ignoring typedef spelling. A
+  // class child uses its specialization since generic siblings share a lexical
+  // ClassDefn. Interned keys match repeated subgraphs and duplicate builtin
+  // types without recursion.
   std::vector<uint32_t> normalizedTypes;
   std::map<std::vector<uint64_t>, uint32_t> normalizedTypeKeys;
   std::unordered_map<std::string_view, uint64_t> normalizedNames;

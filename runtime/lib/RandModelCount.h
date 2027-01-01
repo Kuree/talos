@@ -253,7 +253,7 @@ private:
   CountWords words;
 };
 
-/// Immutable exact ranks, independent of the circuit used to construct them.
+/// Precomputed sampling ranks, independent of the circuit used to build them.
 /// A compact copy can outlive both the counter and its specialized circuit.
 class ModelSampler {
 public:

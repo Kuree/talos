@@ -1448,10 +1448,10 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
                                                               : 3;
   bool unsupportedCombinedOption = false;
   if (combined) {
-    // IEEE 1800-2023 31.3.3/.6 assign slots 5--8 to negative-check
-    // conditions and delayed signals. Keep the positive, unconditioned
-    // actor pay-for-play: retain those forms semantically for the later
-    // Clause 31.9 tranche instead of silently ignoring them here.
+    // IEEE 1800-2023 31.3.3/.6 assign slots 5--8 to negative-check conditions
+    // and delayed signals. Keep the positive, unconditioned actor zero-cost
+    // when unused by retaining these forms in semantic IR for Clause 31.9
+    // lowering instead of ignoring them here.
     for (size_t index = 5; index < arguments.size(); ++index) {
       // IEEE 1800-2023 31.3.3/.6, 31.9.1: slots 7 and 8 name the delayed
       // reference and data signals. Their executable form is decided in

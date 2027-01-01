@@ -80,18 +80,16 @@ struct ProcessSuspension {
   uint64_t waitSize;
 };
 
-/// Target-layout-aware, deterministic canonical frame for one suspendable
-/// simulation.func. The analysis records entry captures, continuation block
-/// arguments, and reusable wait storage; four-state values always occupy
-/// adjacent value and unknown planes.
+/// Target-layout-aware frame layout for a suspendable `simulation.func`.
+/// Records entry captures, continuation block arguments, and reusable wait
+/// storage; four-state values always occupy adjacent value and unknown planes.
 class SimulationProcessFrameAnalysis {
 public:
   static mlir::FailureOr<std::unique_ptr<SimulationProcessFrameAnalysis>>
   create(sim::SimFuncOp function, const llvm::DataLayout &dataLayout);
 
-  /// Compact immutable inputs and canonical ABI digest for replay at the
-  /// frame-planning boundary. Recomputing a frame must reproduce this entire
-  /// certificate, including capture types and exact continuation identities.
+  /// Inputs and ABI digest used to verify frame replay at the frame-planning
+  /// boundary, including capture types and continuation IDs.
   native::FrameInputsAttr getReplayInputs(sim::SimFuncOp function) const;
 
   uint64_t getFrameSize() const { return frameSize; }

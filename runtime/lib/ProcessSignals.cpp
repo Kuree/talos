@@ -241,10 +241,10 @@ bool appendClockOccurrenceSubscriptionUnlocked(
   }
   auto &owned = ownedEntry->second;
   ClockOccurrenceSubscription &stored = *owned.back();
-  // A custom native descriptor is not present in the frozen AOT fanout.
-  // Reuse its existing dynamic-subscription guard so ordinary publications
-  // gain no feature lookup or branch; unregister and failed registration
-  // roll this pay-for-play marker back with the subscription.
+  // A custom native descriptor is not in the static AOT fanout. Reuse the
+  // existing dynamic-subscription guard so ordinary publications add no branch;
+  // unregister and failed registration roll this counter back with the
+  // subscription.
   if (customEdge && native)
     ++context->nativeDynamicSignalSubscriptions;
   if (context->signalDiagnosticsEnabled) {
@@ -2323,9 +2323,9 @@ bool talos_rt_register_computed_signal_wait_unlocked(
   }
   if (context->schedulerStatus != TALOS_RT_OK)
     return false;
-  // A computed waiter is outside the exact generated fanout inventory. It can
-  // be installed dynamically after AOT startup selected its guarded fast
-  // path, so invalidate that cached proof before registering dependencies.
+  // A computed waiter is outside the generated fanout table. It can be
+  // installed dynamically after AOT startup selected its guarded fast path, so
+  // invalidate that cached guard before registering dependencies.
   if (context->nativeSchedulePlan &&
       context->nativeSchedulePlan->specialization_fast)
     *context->nativeSchedulePlan->specialization_fast = 0;

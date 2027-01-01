@@ -979,9 +979,8 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
     for (const NegativeTimingCheckPlan &check : negativeChecks)
       negativeDeclarations.insert(check.check);
     // IEEE 1800-2023 31.9.1 requires every non-skew timing check sharing a
-    // delayed terminal to be rebound and adjusted. This first tranche rejects
-    // such a component rather than running the existing actor on an undelayed
-    // approximation.
+    // delayed terminal to be rebound and adjusted. Reject mixed components
+    // rather than running the existing actor on an undelayed approximation.
     semanticRoot->walk([&](semantic::SVSystemTimingCheckSymbolOp check) {
       if (negativeDeclarations.contains(check) || isSkewCheck(check))
         return;

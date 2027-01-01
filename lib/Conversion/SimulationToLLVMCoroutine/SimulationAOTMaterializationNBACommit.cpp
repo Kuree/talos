@@ -2290,8 +2290,8 @@ void NativeEvalPlanBuilder::emitNBAKnownProbe() {
   // common example is a checkpoint-capable monitor incrementing a known
   // cycle counter.  Before selecting the expensive four-state barrier, scan
   // only dirty fixed roots and prove that the overwritten canonical and
-  // staged unknown bits are zero.  This is a quiescent handoff test, not a
-  // persistent shadow state: the canonical planes remain authoritative.
+  // staged unknown bits are zero. This is a quiescent handoff check, not
+  // persistent shadow state: the canonical state planes stay primary.
   builder.setInsertionPointToEnd(module.getBody());
   auto nbaKnown = LLVM::LLVMFuncOp::create(
       builder, location, nbaKnownName,

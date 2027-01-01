@@ -55,9 +55,9 @@ struct StaticStorageView {
   std::string path;
   mlir::Type rootType;
   mlir::Type viewType;
-  /// Exact source-semantic type of the selected view. Unlike `viewType`, this
-  /// is never normalized and therefore retains integral flavor, typedef and
-  /// virtual-interface identity for immutable VPI inventory.
+  /// Source semantic type of the selected view. Unlike `viewType`, this is
+  /// never normalized and keeps integral flavor, typedef, and
+  /// virtual-interface identity for VPI metadata.
   mlir::Type semanticType;
   mlir::ArrayAttr typedefLayers;
   uint64_t offset = 0;

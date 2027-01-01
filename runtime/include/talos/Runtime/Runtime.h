@@ -522,9 +522,8 @@ enum {
   TALOS_RT_REGION_POSTPONED = 7
 };
 
-// Scheduler registration flags. FINAL deliberately retains the old phase-one
-// encoding. The home region is encoded directly so Observed and Postponed do
-// not require future ABI changes.
+// Scheduler registration flags. Bit 0 marks `final` procedures; bits 1..3
+// encode the home scheduling region directly.
 #define TALOS_RT_SCHEDULE_FINAL (UINT32_C(1) << 0)
 #define TALOS_RT_SCHEDULE_HOME_SHIFT 1u
 #define TALOS_RT_SCHEDULE_HOME_MASK                                            \
@@ -860,11 +859,10 @@ typedef struct talos_rt_export_descriptor_v1 {
 } talos_rt_export_descriptor_v1;
 
 // Optional data carried at the byte offset in execution_descriptor_v1::reserved
-// whenever an execution feature needs immutable compiler metadata. The offset
-// is relative to the execution descriptor, so generated static data needs no
-// pointer-to-integer relocation and has the same representation on wasm32 and
-// native targets. Talos is still a prototype: this layout evolves in place
-// and deliberately retains the single v1 identity.
+// whenever an execution feature needs static compiler metadata. The offset is
+// relative to the execution descriptor so generated static data needs no
+// pointer-to-integer relocation and shares one layout on wasm32 and native
+// targets.
 #define TALOS_RT_EXECUTION_EXTENSION_VERSION UINT32_C(1)
 typedef struct talos_rt_execution_extension_v1 {
   uint32_t version;
@@ -4661,10 +4659,10 @@ typedef struct talos_rt_native_schedule_plan {
   // after the candidate closure's canonical unknown plane is clear, allowing
   // the runtime to hand control directly to the two-state Tier-1 route.
   talos_rt_native_promotion_ready promotion_ready;
-  // Optional exact canonical-range proof invalidation. It must invalidate
-  // every dependent value-domain certificate before specialized work resumes,
-  // preserving unrelated certificates. Scheduling disturbance is tracked
-  // separately. Unknown footprints still use promotion_invalidate above.
+  // Optional per-range promotion invalidation. Invalidates dependent
+  // two-state promotion guards before specialized work resumes while leaving
+  // unrelated guards intact. Scheduling disturbance is tracked separately;
+  // unknown footprints still use promotion_invalidate above.
   talos_rt_native_promotion_invalidate_range promotion_invalidate_range;
   // Optional knownness recovery notification. Queue failed dependent proofs
   // for a safe-boundary recheck without revoking positive certificates.

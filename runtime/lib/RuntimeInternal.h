@@ -2783,8 +2783,8 @@ struct ActiveDpiCall {
 extern thread_local ActiveDpiCall *activeDpiCall;
 
 // The bytecode interpreter is always linked, while DPI aggregate marshalling
-// is pay-for-play. A DPI bytecode feature anchor installs these pointers;
-// ordinary designs retain null pointers and no undefined DPI symbols.
+// is linked on demand. A DPI bytecode feature anchor installs these pointers;
+// designs without DPI aggregates keep null pointers and no undefined symbols.
 extern decltype(&talos_rt_v1_dpi_open_array_aggregate_pack)
     designBytecodeDpiOpenAggregatePack;
 extern decltype(&talos_rt_v1_dpi_open_array_aggregate_unpack)
@@ -5047,9 +5047,9 @@ struct talos_rt_context {
   // preserves their offsets; null is the complete no-feature state.
   DynamicScanState *dynamicScanState = nullptr;
 
-  // Cold, pay-for-play exact multi-clock assertion state. Keep this pointer at
-  // the tail so every preexisting context field retains its offset, and leave
-  // it null for designs that never execute a clock-cohort wait.
+  // On-demand multi-clock assertion state, placed at the tail so earlier
+  // context field offsets stay unchanged. Null for designs without
+  // clock-cohort waits.
   std::unique_ptr<ClockOccurrenceFeatureState> clockOccurrences;
   std::unique_ptr<ExactEventFeatureState> exactEvents;
   // Compiler-generated primary and iff observers are read-only. This guard
@@ -5065,9 +5065,9 @@ struct talos_rt_context {
   // feature so every other assertion/timing wait retains its exact layout.
   std::unique_ptr<NoChangeFeatureState> noChangeChecks;
 
-  // Cold, pay-for-play acceleration for a large bytecode direct-signal ready
-  // cohort. Null preserves ordinary native/generic/AOT allocation behavior;
-  // tail placement preserves every preexisting context field offset.
+  // On-demand acceleration for large bytecode direct-signal ready cohorts.
+  // Null keeps default allocation behavior; tail placement preserves earlier
+  // context field offsets.
   std::unique_ptr<DesignReadyCohortState> designReadyCohort;
 
   RecursiveWatchGroupState *recursiveWatchGroups = nullptr;
@@ -5380,8 +5380,8 @@ struct talos_rt_context {
     AssocReadPage *next;
   };
   std::atomic<AssocReadPage *> warnedAssocReads{nullptr};
-  // Cold, pay-for-play state for procedural specify paths (IEEE 1800-2023
-  // 30.4.3, 30.5.3). Null whenever a design has no procedural specify paths.
+  // On-demand state for procedural specify paths (IEEE 1800-2023 30.4.3,
+  // 30.5.3). Null whenever a design has no procedural specify paths.
   std::unique_ptr<ProceduralSpecifyPathState> proceduralSpecifyPaths;
   // Owned by the active Postponed ManagedReadFrames as LIFO slices so ordinary
   // evaluations incur no heap allocation or destruction (IEEE 1800-2023
@@ -7639,8 +7639,8 @@ talos_rt_cached_vpi_event_array_cell(const talos_rt_context *context,
 // returned separately because call-as-statement aliases share a public kind
 // with expression occurrences. No native code passes packed image-table
 // references.
-// Immutable automatic declaration inventory. A successful lookup never
-// implies that any activation has initialized or bound executable storage.
+// Static automatic-variable declaration metadata. A successful lookup does not
+// imply that any activation has initialized or bound live storage.
 struct VPIFrameLocalBinding {
   uint64_t id = 0;
   talos_rt_design_cursor_v1 declaration{};

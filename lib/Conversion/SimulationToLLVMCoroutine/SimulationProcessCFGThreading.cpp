@@ -270,8 +270,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
   if (function.getBody().empty())
     return success();
   // Zero-time callable and observer entries never leave their interpreter or
-  // native call frame. In particular, process.control transfers synchronously
-  // to its successor and deliberately has no canonical-frame operands.
+  // native call frame, so `process.control` transfers synchronously to its
+  // successor with no frame operands.
   if (function.getEntryKind() == sim::EntryKind::Function ||
       function.getEntryKind() == sim::EntryKind::Observer)
     return success();

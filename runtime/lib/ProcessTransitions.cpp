@@ -298,8 +298,8 @@ bool readClockOccurrenceCondition(talos_rt_context *context,
   // generated AOT plane may already contain later source stores, while its
   // canonical mirror can still precede this publication. Use only this
   // publication's transient post-transition plane when the condition aliases
-  // it; otherwise retain the ordinary live read. This state is pay-for-play
-  // and never enters an ABI record or a persistent lookup table.
+  // it; otherwise retain the ordinary live read. This state costs nothing when
+  // unused and never enters an ABI record or persistent lookup table.
   if (condition.isObserver()) {
     // IEEE 1800-2023 31.7 samples the complete expression in the controlled
     // event. Native publication intentionally trails generated stores, so the
@@ -5275,9 +5275,9 @@ static void schedulerStaticTransition(talos_rt_context *context,
   if (context->wakeupCheck) [[unlikely]]
     talos_rt_check_rows_suffice_unlocked(context, staticState);
   // Generated Eval bodies publish their statically indexed actor ingress
-  // locally. The retained v1 callback exists only for runtime-owned observers
-  // such as covergroup clock events; do not enqueue the same native fanout a
-  // second time through the runtime plan.
+  // locally. The runtime callback exists only for runtime-owned observers such
+  // as covergroup clock events; do not enqueue the same native fanout a second
+  // time through the runtime plan.
   if ((context->nativeSchedulePlan->flags &
        TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND) != 0) {
     if (++context->schedulerEpoch == 0)

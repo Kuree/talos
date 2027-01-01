@@ -4446,12 +4446,11 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         LLVM::CondBrOp::create(builder, route.twoState.getLoc(), known,
                                twoState, fourState);
       builder.setInsertionPointToStart(checkpoint);
-      // A promoted body executes against a certified two-state view and
-      // deliberately leaves the canonical unknown plane untouched.  Before
-      // handing a checkpoint back to its four-state continuation, materialize
-      // that view by clearing exactly the owner's certified state ranges.  A
-      // checkpoint reached through the unpromoted four-state probe must retain
-      // its real X/Z bits.
+      // A promoted body runs on a two-state view and leaves the canonical
+      // unknown plane untouched. Before handing a checkpoint back to its
+      // four-state continuation, clear the owner's promoted state ranges in
+      // the unknown plane. Checkpoints reached via the unpromoted four-state
+      // path keep their X/Z bits.
       LLVM::CondBrOp::create(builder, route.twoState.getLoc(), promoted,
                              checkpointClearUnknown, checkpointPublish);
       builder.setInsertionPointToStart(checkpointClearUnknown);

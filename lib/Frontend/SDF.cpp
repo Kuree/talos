@@ -200,11 +200,12 @@ struct DesignInventory
       }
       // A preceding task call can suspend internally. Functions in ordinary
       // value expressions cannot consume simulation time, but a standalone
-      // call is conservatively a task boundary in this static tranche.
+      // call is conservatively treated as a task boundary during static
+      // analysis.
       return expression.kind != slang::ast::ExpressionKind::Call;
     }
     default:
-      // This compile-time tranche must prove source order and time-zero
+      // Compile-time annotation must prove source order and time-zero
       // execution. A control-flow, timing, loop, wait, or fork boundary makes
       // both nested calls and later statements conservatively runtime-only.
       return false;
@@ -781,9 +782,9 @@ findSDFCalls(slang::ast::Compilation &compilation,
              const SDFResourceLimits &limits) {
   auto result = std::make_unique<SDFCalls>();
   // The parser has already classified every expanded system-identifier
-  // token, including macro expansion and token pasting. Use that compact CST
-  // inventory as the pay-for-play gate: ordinary designs never force a full
-  // elaborated-AST walk or allocate instance/path maps for SDF.
+  // token, including macro expansion and token pasting. Use that token scan as
+  // a zero-cost gate: designs without `$sdf_annotate` skip the elaborated-AST
+  // walk and path-map allocation.
   if (!hasSDFAnnotationToken(compilation))
     return result;
   // IEEE 1800-2023 32.9 assigns annotation to an elaborated module scope.

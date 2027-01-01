@@ -942,7 +942,7 @@ LogicalResult materializeNativeGroupPromotionReadiness(ModuleOp module) {
   // members nor changes their pending bits/latches. Exact unknown-write
   // publication and the full context/runtime reset revoke positive results;
   // a failed result is cached until a publication touches the domain, and its
-  // rescan starts at the negative hint's immutable exact mask.
+  // rescan starts at the negative hint's saved bit mask.
   return materializePromotionReadiness(
       module, records, scans, domains.size(), PromotionDomain::Group,
       runtime::get<runtime::StateBits>(module).getUInt());

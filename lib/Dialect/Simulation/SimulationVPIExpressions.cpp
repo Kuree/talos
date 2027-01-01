@@ -1,5 +1,4 @@
-//===- SimulationVPIExpressions.cpp - Exact source expression inventory
-//----===//
+//===- SimulationVPIExpressions.cpp - VPI source expression metadata ------===//
 
 #include "SimulationVerifiers.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"

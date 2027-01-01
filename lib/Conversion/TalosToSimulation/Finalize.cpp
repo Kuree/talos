@@ -824,9 +824,9 @@ verifyExecutableSubtree(Operation *root, ModuleOp module,
                      : sim::SimVPIDefinitionMemberInstanceRelationOp::
                            getMemberAttrName(op->getName())) &&
             reference.getNestedReferences().empty();
-        // Contextual definition members are exact typed inventory references,
-        // not executable callees. Their SymbolUser verifier proves the scope's
-        // definition matches the referenced member before finalization.
+        // Contextual definition members are VPI metadata references, not
+        // executable callees. Their SymbolUser verifier checks that the
+        // scope's definition matches the referenced member before finalization.
         bool contextualMemberReference = false;
         if (auto relation = dyn_cast<sim::SimVPIRelationDeclOp>(op))
           if (named.getName() == relation.getSourceAttrName() ||

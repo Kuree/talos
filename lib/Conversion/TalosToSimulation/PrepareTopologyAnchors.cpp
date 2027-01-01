@@ -674,9 +674,9 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
 }
 
 LogicalResult DesignDescriptorMaterializer::prepareAnchorTables() {
-  // Parameter payloads read only the frozen semantic inventory and construct
-  // immutable attributes. Keep this work off the serial declaration path:
-  // workers own separate result slots and never mutate IR or symbol tables.
+  // Parameter payloads read only semantic IR and construct MLIR attributes.
+  // Keep this work off the serial declaration path: workers own separate
+  // result slots and never mutate IR or symbol tables.
   // The source-ordered loop below still assigns every VPI ordinal and symbol.
   parameterPayloads = SmallVector<ParameterPayload>(anchorSources.size());
   for (auto [index, source] : llvm::enumerate(anchorSources))

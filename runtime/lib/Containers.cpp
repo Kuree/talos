@@ -10770,7 +10770,7 @@ talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
     break;
   case TALOS_RT_ELEMENT_AGGREGATE:
     // Fixed aggregate descriptors store byte capacity; typed references carry
-    // the exact provenance span, which may end in a partial byte.
+    // the bit width, which may end in a partial byte.
     widthMatches = bitWidth && bitWidth / 8 + (bitWidth % 8 != 0) ==
                                    snapshot.element->value_size;
     break;

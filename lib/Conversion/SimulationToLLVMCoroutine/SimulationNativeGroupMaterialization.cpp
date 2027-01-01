@@ -1002,12 +1002,11 @@ ArrayAttr extendNativeEvalArgumentAttrs(OpBuilder &builder, ArrayAttr original,
   return builder.getArrayAttr(attrs);
 }
 
-// Preserve the cold canonical ABI, but move (rather than duplicate) its body
-// into a value interface. The source activation/route certificate still owns
-// execution; the exact complete memory inventory proves only representation.
-// IEEE 1800-2023 4.3 permits this representation change, while 4.6(a) and
-// 4.9.3 require every blocking update and its transition actions to retain
-// their original position. No final-value comparison replaces those actions.
+// Keep the cold frame ABI, moving (not duplicating) its body into a value
+// interface. Execution still follows the activation route; memory analysis
+// justifies only the value representation. IEEE 1800-2023 4.3 permits the
+// representation change while 4.6(a) and 4.9.3 keep every blocking update and
+// transition action in place.
 FailureOr<NativeEvalValueInterface>
 materializeNativeEvalValueInterface(LLVM::LLVMFuncOp function,
                                     SmallVector<NativeEvalValueLane> lanes,

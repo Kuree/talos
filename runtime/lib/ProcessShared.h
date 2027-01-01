@@ -381,9 +381,8 @@ inline bool schedulerRegionEligible(const talos_rt_context *context,
 }
 
 inline uint32_t nativeNBABarrierLowerBound(const talos_rt_context *context) {
-  // IEEE 1800-2023 4.4.2.4, 4.4.2.8: the compiler's runtime-calendar
-  // certificate stages static roots only in NBA/Re-NBA. Keep the general
-  // inventory contract for plans without that compiler proof.
+  // IEEE 1800-2023 4.4.2.4, 4.4.2.8: a runtime-calendar eval plan stages
+  // static roots only in NBA/Re-NBA; fall back to Active/Reactive otherwise.
   bool certified = context->nativeSchedulePlan &&
                    (context->nativeSchedulePlan->flags &
                     TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL);

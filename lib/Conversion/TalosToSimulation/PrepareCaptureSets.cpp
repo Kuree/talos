@@ -639,13 +639,11 @@ void DesignPreparation::computeCaptureSets() {
 
   // A clocking-event primary and iff are evaluated synchronously at the
   // publication that affects their dependency set (IEEE 1800-2023 9.4.2.3).
-  // The v1 runtime commits all affected primary histories before it invokes a
-  // sampler, but it intentionally does not snapshot arbitrary state across a
-  // reentrant publication from within one of these event evaluators. Admit
-  // direct calls when the capture analysis proves their entire call tree
-  // read-only; diagnose calls that can publish scheduler-visible state. This
-  // restriction can be lifted in place once event evaluation itself becomes
-  // a resumable transaction.
+  // The runtime commits all affected primary histories before invoking a
+  // sampler, and does not snapshot arbitrary state across a reentrant
+  // publication from within an event evaluator. Admit direct calls when
+  // capture analysis proves their entire call tree read-only; diagnose calls
+  // that can publish scheduler-visible state.
   auto writesStaticResult = [&](Operation *source) {
     auto fn = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
     return fn &&

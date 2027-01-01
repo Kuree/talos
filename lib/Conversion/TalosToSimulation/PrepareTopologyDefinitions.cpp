@@ -620,7 +620,7 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
   // at finalization. Every explicit declaration is independently traversable
   // through vpiTypedef, including declarations unused by executable storage.
   // Give all of them flat simulation symbols and remap every alias chain before
-  // embedding it in immutable VPI type inventory.
+  // recording them in VPI type metadata.
   module.walk([&](semantic::SVNetTypeOp nettype) {
     if (nettype.getIsBuiltin())
       return;

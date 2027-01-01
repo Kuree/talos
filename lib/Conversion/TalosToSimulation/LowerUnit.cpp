@@ -7358,8 +7358,8 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       sim::mark<sim::metadata::StateFollowsInputs>(function);
     if (nextUdpState)
       *nextUdpState = result;
-    // This compile-time inventory is deliberately absent from the finalized
-    // hot function; only the compact lookup SSA above survives downstream.
+    // Drop the compile-time UDP table metadata from the finalized function;
+    // only the lookup SSA above survives downstream.
     sim::remove<sim::metadata::UdpMetadata>(function);
   } else if (name == "pullup" || name == "pulldown") {
     if (!inputs.empty())

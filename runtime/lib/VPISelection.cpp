@@ -3317,7 +3317,7 @@ vpiHandle vpi::snapshotChildren(__vpiHandle *source, PLI_INT32 selector) {
 namespace {
 
 // A physical box type cannot distinguish source types such as int and
-// bit [31:0]. Use the exact immutable descriptor bound when the box was made.
+// bit [31:0]. Use the source type descriptor bound when the box was created.
 std::shared_ptr<const VPISnapshotValue>
 snapshotBoxedMessage(__vpiHandle *source, talos_rt_gc_lane_v1 *lane,
                      const uint8_t *bytes) {

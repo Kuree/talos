@@ -2025,8 +2025,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         declaration.setSourceProcessAttr(body.getBlockPathAttr());
       }
     }
-    // Preserve the original connection computation in the immutable inventory:
-    // later port projection can inline it into consumers and erase its actor.
+    // Keep the original connection computation in UPF metadata: later port
+    // projection can inline it into consumers and erase its actor.
     // IEEE 1801-2018 6.20/9.5.3 assign this inferred logic to the parent scope.
     auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source);
     if (!powerIntent || !connection ||

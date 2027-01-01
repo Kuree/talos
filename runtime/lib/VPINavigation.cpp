@@ -1381,8 +1381,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
                  vpiInternal);
         return nullptr;
       }
-      // The source statement is immutable elaboration inventory. Its lexical
-      // owner and lifetime are independent of this dynamic thread activation.
+      // The source statement is static elaboration metadata, independent of
+      // this dynamic thread activation.
       return makeHandle(handle->owner, statement, statementType, true);
     }
     if (type == vpiFrame) {
@@ -2232,8 +2232,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
               talos::reflection::VPITraversalMode::Iterate))
         return nullptr;
       // Direct builtins carry their semantic type instead of an executable
-      // class descriptor. Their canonical typespec owns immutable inventory,
-      // including mailbox type parameters. Legacy images may omit that index.
+      // class descriptor. Their typespec owns static VPI metadata, including
+      // mailbox type parameters.
       if (handle->semanticCursor.offset) {
         auto status = talos_rt_cached_vpi_semantic_class_typespec(
             state->context, handle->semanticCursor, &parent);
@@ -2245,8 +2245,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_iterate(PLI_INT32 type,
           return nullptr;
         }
       }
-      // The specialization owns the immutable member inventory. The iterator
-      // retains a weak receiver recipe for automatic members only.
+      // The specialization owns the static member list. The iterator retains a
+      // weak receiver recipe for automatic members only.
       sourceDesign = true;
     }
     sourceType = handle->exactVpiType;

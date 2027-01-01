@@ -4108,9 +4108,8 @@ const Image *validatedImage(const talos_rt_design_bytecode_entry_v1 &entry,
     rejectImage(__LINE__, "bytecode entry reserved field is nonzero");
     return nullptr;
   }
-  // Context creation validates the complete inventory and immutable bytecode
-  // image before publishing the context. Standalone entries retain full
-  // checksum and structural validation.
+  // Context creation validates the full bytecode image before publishing the
+  // context. Standalone entries keep full checksum and structural validation.
   if (context && context->execution == entry.execution &&
       context->designBytecodeImageValidated) {
     const Image &cached = context->designBytecodeImage;

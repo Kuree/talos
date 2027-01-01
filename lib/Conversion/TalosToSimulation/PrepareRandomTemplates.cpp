@@ -123,9 +123,8 @@ public:
 private:
   FailureOr<unsigned> width(Operation *operation) const {
     auto type = operation->getAttrOfType<TypeAttr>("semantic_type");
-    // Template dataflow is deliberately exact two-state integer IR.  A
-    // four-state value needs both value and unknown planes and therefore must
-    // stay on the legacy path until symbolic references model both planes.
+    // Template dataflow uses two-state integer IR only. Four-state values need
+    // both value and unknown planes, so they stay on the general path.
     if (!type || isFourStateSemanticType(type.getValue()))
       return failure();
     std::optional<uint64_t> packed = getSemanticPackedWidth(type.getValue());
