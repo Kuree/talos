@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Check LLVM clang-format on staged C/C++ hunks before committing.
+# Install with: utils/git-hooks/install.sh
+# Skip once with: git commit --no-verify
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+checker="$root/utils/lint/check-clang-format.py"
+if [ ! -f "$checker" ]; then
+  exit 0
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  py=python3
+elif command -v python >/dev/null 2>&1; then
+  py=python
+else
+  echo "pre-commit: python3/python not found; skipping clang-format check" >&2
+  exit 0
+fi
+
+if ! "$py" "$checker" --staged --check --allow-missing; then
+  echo "pre-commit: clang-format check failed on staged C/C++ changes." >&2
+  echo "pre-commit: run '$py utils/lint/check-clang-format.py --staged --fix' to format them, or commit with --no-verify to skip." >&2
+  exit 1
+fi

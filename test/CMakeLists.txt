@@ -594,6 +594,8 @@ add_custom_target(check-talos-lint
     "${TALOS_LLVM_DIST_DIR}" "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}"
   COMMAND "${Python_EXECUTABLE}" "${_talos_lint_dir}/check-runtime-symbols.py"
     "${PROJECT_SOURCE_DIR}"
+  COMMAND "${Python_EXECUTABLE}" "${_talos_lint_dir}/check-source-hygiene.py"
+    "${PROJECT_SOURCE_DIR}"
   DEPENDS talos_rt
   COMMENT "Running the Talos repository and build-graph lints"
   USES_TERMINAL

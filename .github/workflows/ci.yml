@@ -26,6 +26,55 @@ env:
   WASM_IMAGE: talos-llvm-wasm32:ci
 
 jobs:
+  format-and-lint:
+    name: Check formatting and source hygiene
+    if: ${{ !inputs.publish_wasm_sdk && !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install matching clang-format
+        run: |
+          version=$(sed -n 's/^set(TALOS_LLVM_VERSION "\([0-9.]*\)")$/\1/p' cmake/LLVMVersion.cmake)
+          test -n "$version"
+          python -m pip install "clang-format==${version}.*"
+          clang-format --version
+
+      - name: Check clang-format on changed C/C++ files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify "${HEAD_SHA}^2" >/dev/null 2>&1; then
+              base="${HEAD_SHA}^1"
+            else
+              base=$(git merge-base "$PR_BASE" "$HEAD_SHA")
+            fi
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] &&
+               git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          elif git rev-parse --verify "${HEAD_SHA}~1" >/dev/null 2>&1; then
+            base="${HEAD_SHA}~1"
+          else
+            base=$(git hash-object -t tree /dev/null)
+          fi
+          python utils/lint/check-clang-format.py --range "${base}..${HEAD_SHA}" --check
+
+      - name: Check repository source lints
+        run: |
+          python utils/lint/check-runtime-symbols.py .
+          python utils/lint/check-source-hygiene.py .
+
   version:
     name: Choose development build timestamp
     runs-on: ubuntu-24.04
