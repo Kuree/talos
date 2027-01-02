@@ -346,25 +346,18 @@ LogicalResult normalizeUPFSupplyEquivalences(ModuleOp module) {
     entry.first->erase();
   return normalizeVoltageAnnotations(module);
 }
+#define GEN_PASS_DEF_NORMALIZEUPFSUPPLYEQUIVALENCESPASS
+#include "talos/UPF/Passes.h.inc"
+
 namespace {
-struct NormalizeEquivalencesPass
-    : PassWrapper<NormalizeEquivalencesPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NormalizeEquivalencesPass)
-  StringRef getArgument() const final { return "normalize-upf-equivalences"; }
-  StringRef getDescription() const final {
-    return "Validate supply relations and canonicalize declared electrical "
-           "rails";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<upf::UPFDialect>();
-  }
+struct NormalizeUPFSupplyEquivalencesPass
+    : impl::NormalizeUPFSupplyEquivalencesPassBase<
+          NormalizeUPFSupplyEquivalencesPass> {
+  using Base::Base;
   void runOnOperation() override {
     if (failed(normalizeUPFSupplyEquivalences(getOperation())))
       signalPassFailure();
   }
 };
 } // namespace
-std::unique_ptr<Pass> createNormalizeUPFSupplyEquivalencesPass() {
-  return std::make_unique<NormalizeEquivalencesPass>();
-}
 } // namespace talos

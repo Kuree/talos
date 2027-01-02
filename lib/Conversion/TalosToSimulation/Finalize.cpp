@@ -1091,7 +1091,9 @@ static void buildTalosToSimulationPipelineImpl(
   if (pruneVPIInventory && vpiMode == "off")
     loweredDesignManager->addPass(createTalosSimPruneVPIInventoryPass());
   if (enableUPF) {
-    manager.addPass(createElaborateUPFPass(vpiMode != "off"));
+    ElaborateUPFPassOptions upfOptions;
+    upfOptions.preserveVPIStorage = vpiMode != "off";
+    manager.addPass(createElaborateUPFPass(upfOptions));
     // Elaboration creates supply monitors and other executable writers. The
     // persistent marker requests a rescan even after UPF declarations vanish.
     manager.addPass(createPrepareUPFSnapshotPublicationsPass());

@@ -1,13 +1,12 @@
 #ifndef TALOS_FRONTEND_UPF_H
 #define TALOS_FRONTEND_UPF_H
 #include "mlir/Support/LogicalResult.h"
+#include "talos/UPF/Passes.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/StringRef.h"
-#include <memory>
 #include <string>
 namespace mlir {
 class ModuleOp;
-class Pass;
 } // namespace mlir
 namespace talos {
 namespace upf {
@@ -24,9 +23,6 @@ mlir::LogicalResult
 executeUPF(mlir::ModuleOp module, llvm::ArrayRef<std::string> paths,
            llvm::StringRef resourceDir, llvm::StringRef executablePath,
            bool allowHDLExpressions = false, bool assumePoweredInputs = false);
-/// Apply resolved power intent after semantic units have become simulation IR.
-std::unique_ptr<mlir::Pass>
-createElaborateUPFPass(bool preserveVPIStorage = true);
 /// Resolve aggregate domain selections into exclusive ownership boundaries.
 mlir::LogicalResult resolveUPFDomainExtents(mlir::ModuleOp module);
 /// Reject live behavior modes whose compiler consumers are not implemented.
@@ -39,10 +35,5 @@ mlir::LogicalResult normalizeUPFSupplyEquivalences(mlir::ModuleOp module);
 /// Check composite topology and full primary interchangeability before
 /// mutation.
 mlir::LogicalResult validateUPFCompositeDomains(mlir::ModuleOp module);
-std::unique_ptr<mlir::Pass> createNormalizeUPFSupplyEquivalencesPass();
-std::unique_ptr<mlir::Pass> createResolveUPFDomainExtentsPass();
-/// Preserve synchronous event-time publications before optimizer cleanup.
-/// Run after unit lowering and again after UPF creates executable writers.
-std::unique_ptr<mlir::Pass> createPrepareUPFSnapshotPublicationsPass();
 } // namespace talos
 #endif

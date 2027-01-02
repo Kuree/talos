@@ -281,25 +281,17 @@ LogicalResult resolveUPFDomainExtents(ModuleOp module) {
     domain.erase();
   return success();
 }
+#define GEN_PASS_DEF_RESOLVEUPFDOMAINEXTENTSPASS
+#include "talos/UPF/Passes.h.inc"
+
 namespace {
 struct ResolveUPFDomainExtentsPass
-    : PassWrapper<ResolveUPFDomainExtentsPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ResolveUPFDomainExtentsPass)
-  StringRef getArgument() const final { return "resolve-upf-domains"; }
-  StringRef getDescription() const final {
-    return "Resolve IEEE 1801 domain selections into exclusive instance "
-           "extents";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<upf::UPFDialect>();
-  }
+    : impl::ResolveUPFDomainExtentsPassBase<ResolveUPFDomainExtentsPass> {
+  using Base::Base;
   void runOnOperation() override {
     if (failed(resolveUPFDomainExtents(getOperation())))
       signalPassFailure();
   }
 };
 } // namespace
-std::unique_ptr<Pass> createResolveUPFDomainExtentsPass() {
-  return std::make_unique<ResolveUPFDomainExtentsPass>();
-}
 } // namespace talos

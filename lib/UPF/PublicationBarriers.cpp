@@ -27,6 +27,10 @@
 using namespace mlir;
 
 namespace talos {
+
+#define GEN_PASS_DEF_PREPAREUPFSNAPSHOTPUBLICATIONSPASS
+#include "talos/UPF/Passes.h.inc"
+
 namespace {
 
 bool needsSnapshots(ModuleOp module) {
@@ -173,20 +177,9 @@ bool deferredOrInspected(Operation *operation) {
 }
 
 struct PrepareUPFSnapshotPublicationsPass
-    : PassWrapper<PrepareUPFSnapshotPublicationsPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      PrepareUPFSnapshotPublicationsPass)
-
-  StringRef getArgument() const final {
-    return "prepare-upf-snapshot-publications";
-  }
-  StringRef getDescription() const final {
-    return "Preserve synchronous publications for IEEE 1801 event-time "
-           "snapshots";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<sim::TalosSimulationDialect, upf::UPFDialect>();
-  }
+    : impl::PrepareUPFSnapshotPublicationsPassBase<
+          PrepareUPFSnapshotPublicationsPass> {
+  using Base::Base;
 
   void runOnOperation() override {
     ModuleOp module = getOperation();
@@ -371,8 +364,4 @@ struct PrepareUPFSnapshotPublicationsPass
   }
 };
 } // namespace
-
-std::unique_ptr<Pass> createPrepareUPFSnapshotPublicationsPass() {
-  return std::make_unique<PrepareUPFSnapshotPublicationsPass>();
-}
 } // namespace talos

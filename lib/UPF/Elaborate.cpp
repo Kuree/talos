@@ -45,6 +45,10 @@
 #include <variant>
 using namespace mlir;
 namespace talos {
+
+#define GEN_PASS_DEF_ELABORATEUPFPASS
+#include "talos/UPF/Passes.h.inc"
+
 namespace {
 using namespace upf_detail;
 struct PowerCondition {
@@ -2989,21 +2993,8 @@ struct Lowering {
     return success();
   }
 };
-struct ElaborateUPFPass
-    : PassWrapper<ElaborateUPFPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ElaborateUPFPass)
-  ElaborateUPFPass() = default;
-  ElaborateUPFPass(const ElaborateUPFPass &other) : PassWrapper(other) {}
-  explicit ElaborateUPFPass(bool preserve) { preserveVPIStorage = preserve; }
-  Option<bool> preserveVPIStorage{
-      *this, "preserve-vpi-storage",
-      llvm::cl::desc("Retain storage observable through VPI inventory"),
-      llvm::cl::init(true)};
-  StringRef getArgument() const final { return "elaborate-upf"; }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<sim::TalosSimulationDialect, arith::ArithDialect,
-                    cf::ControlFlowDialect>();
-  }
+struct ElaborateUPFPass : impl::ElaborateUPFPassBase<ElaborateUPFPass> {
+  using Base::Base;
   void runOnOperation() override {
     if (failed(normalizeUPFSupplyEquivalences(getOperation()))) {
       signalPassFailure();
@@ -3293,7 +3284,4 @@ struct ElaborateUPFPass
   }
 };
 } // namespace
-std::unique_ptr<Pass> createElaborateUPFPass(bool preserveVPIStorage) {
-  return std::make_unique<ElaborateUPFPass>(preserveVPIStorage);
-}
 } // namespace talos

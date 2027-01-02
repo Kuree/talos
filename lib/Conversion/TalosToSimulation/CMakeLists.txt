@@ -105,6 +105,7 @@ add_mlir_library(TalosToSimulation
   TalosUPFAttrsIncGen
   TalosUPFOpsIncGen
   TalosUPFEnumsIncGen
+  TalosUPFPassesIncGen
 
   LINK_LIBS PUBLIC
   TalosIR

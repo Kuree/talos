@@ -31,7 +31,7 @@ add_mlir_library(TalosUPF
   ReferenceWindow.cpp
   ElaborateSupply.cpp
   DEPENDS TalosASTOpsIncGen TalosSimulationOpsIncGen TalosUPFOpsIncGen
-    TalosUPFAttrsIncGen TalosUPFEnumsIncGen
+    TalosUPFAttrsIncGen TalosUPFEnumsIncGen TalosUPFPassesIncGen
   LINK_LIBS PUBLIC TalosUPFIR TalosIR TalosSimulationIR
     MLIRArithDialect MLIRControlFlowDialect MLIRIR MLIRPass)
 if(TALOS_ENABLE_UPF)
