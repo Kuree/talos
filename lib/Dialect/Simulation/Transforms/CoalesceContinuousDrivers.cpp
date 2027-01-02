@@ -79,6 +79,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -2388,24 +2389,6 @@ TalosSimCoalesceContinuousDriversPass::match(sim::SimFuncOp function,
   return member;
 }
 
-/// Source rewrites must precede frozen scheduling (see ForwardCopyProcesses).
-bool hasFrozenSchedule(sim::SimDesignOp design) {
-  if (design.getComputeGraphAttr())
-    return true;
-  return design
-      .walk([&](Operation *op) {
-        if (auto function = dyn_cast<sim::SimFuncOp>(op))
-          if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
-            return WalkResult::interrupt();
-        if (schedule::has<schedule::Field::ComputeKernels>(op) ||
-            schedule::has<schedule::Field::StaticBodyFusion>(op) ||
-            schedule::has<schedule::Field::StaticFusion>(op))
-          return WalkResult::interrupt();
-        return WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
 void TalosSimCoalesceContinuousDriversPass::merge(
     sim::SimDesignOp design, ArrayRef<Member *> run,
     const DenseMap<Operation *, analysis::HandleFacts> &facts,
@@ -3039,7 +3022,7 @@ void TalosSimCoalesceContinuousDriversPass::compactDriverIds(
 
 void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  if (hasFrozenSchedule(design)) {
+  if (analysis::hasFrozenSchedule(design)) {
     markAllAnalysesPreserved();
     return;
   }

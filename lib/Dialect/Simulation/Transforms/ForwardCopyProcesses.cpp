@@ -45,6 +45,7 @@
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Coverage/CoverageDialect.h"
@@ -3357,47 +3358,9 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
   return eliminated;
 }
 
-/// Source rewrites must precede frozen scheduling. Plans can embed their
-/// source graph even after the top-level graph has been removed. Decline the
-/// whole pass, including expression normalization, without invalidating a
-/// later native stage's cached analysis on this unchanged path.
-static bool hasFrozenSchedule(sim::SimDesignOp design) {
-  if (design.getComputeGraphAttr())
-    return true;
-  AttrTypeWalker walker;
-  walker.addWalk([](Attribute attribute) {
-    return isa<schedule::ComputeGraphAttr, schedule::ComputeEffectAttr,
-               schedule::FragmentABIAttr, schedule::ContinuationSiteAttr,
-               schedule::TimingSiteAttr, schedule::NBASiteAttr,
-               schedule::EventSiteAttr, native::FrameAttr,
-               native::FrameInputsAttr, native::FrameCheckpointAttr>(attribute)
-               ? WalkResult::interrupt()
-               : WalkResult::advance();
-  });
-  // Replay checkpoints belong to the module; inspecting its attributes does
-  // not require visiting sibling designs or their executable bodies.
-  for (Operation *parent = design->getParentOp(); parent;
-       parent = parent->getParentOp())
-    if (isa<ModuleOp>(parent) &&
-        walker.walk(parent->getAttrDictionary()).wasInterrupted())
-      return true;
-  return design
-      .walk([&](Operation *op) {
-        if (auto function = dyn_cast<sim::SimFuncOp>(op))
-          if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
-            return WalkResult::interrupt();
-        if (schedule::has<schedule::Field::ComputeKernels>(op) ||
-            schedule::has<schedule::Field::StaticBodyFusion>(op) ||
-            schedule::has<schedule::Field::StaticFusion>(op))
-          return WalkResult::interrupt();
-        return walker.walk(op->getAttrDictionary());
-      })
-      .wasInterrupted();
-}
-
 void TalosSimForwardCopyProcessesPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  if (hasFrozenSchedule(design)) {
+  if (analysis::hasFrozenSchedule(design)) {
     markAllAnalysesPreserved();
     return;
   }

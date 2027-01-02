@@ -112,6 +112,11 @@ uint64_t getSimulationOperationCost(mlir::Operation &operation);
 uint64_t getSimulationOperationCost(mlir::Operation *operation);
 uint64_t getSimulationRegionCost(mlir::Region &region);
 
+/// Whether `design` (or an ancestor module) carries frozen schedule, compute
+/// graph, or native frame attributes that source-level rewrites must not
+/// invalidate.
+bool hasFrozenSchedule(sim::SimDesignOp design);
+
 } // namespace talos::analysis
 
 #endif // TALOS_ANALYSIS_SIMULATIONANALYSIS_H

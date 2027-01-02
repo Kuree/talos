@@ -113,4 +113,38 @@ NBAMergeSafety::NBAMergeSafety(sim::SimDesignOp design) {
   }
 }
 
+bool hasFrozenSchedule(sim::SimDesignOp design) {
+  if (design.getComputeGraphAttr())
+    return true;
+  AttrTypeWalker walker;
+  walker.addWalk([](Attribute attribute) {
+    return isa<schedule::ComputeGraphAttr, schedule::ComputeEffectAttr,
+               schedule::FragmentABIAttr, schedule::ContinuationSiteAttr,
+               schedule::TimingSiteAttr, schedule::NBASiteAttr,
+               schedule::EventSiteAttr, native::FrameAttr,
+               native::FrameInputsAttr, native::FrameCheckpointAttr>(attribute)
+               ? WalkResult::interrupt()
+               : WalkResult::advance();
+  });
+  // Replay checkpoints belong to the module; inspecting its attributes does
+  // not require visiting sibling designs or their executable bodies.
+  for (Operation *parent = design->getParentOp(); parent;
+       parent = parent->getParentOp())
+    if (isa<ModuleOp>(parent) &&
+        walker.walk(parent->getAttrDictionary()).wasInterrupted())
+      return true;
+  return design
+      .walk([&](Operation *op) {
+        if (auto function = dyn_cast<sim::SimFuncOp>(op))
+          if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
+            return WalkResult::interrupt();
+        if (schedule::has<schedule::Field::ComputeKernels>(op) ||
+            schedule::has<schedule::Field::StaticBodyFusion>(op) ||
+            schedule::has<schedule::Field::StaticFusion>(op))
+          return WalkResult::interrupt();
+        return walker.walk(op->getAttrDictionary());
+      })
+      .wasInterrupted();
+}
+
 } // namespace talos::analysis
