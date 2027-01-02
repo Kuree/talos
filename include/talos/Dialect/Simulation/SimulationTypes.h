@@ -286,6 +286,11 @@ bool isSimulationHandleType(::mlir::Type type);
 /// Bit width of a simulation handle word.
 constexpr unsigned simulationHandleBitWidth = 64;
 
+/// Physical bit width used by the canonical simulation state and process
+/// frame representations. This includes fixed unpacked aggregates and the tag
+/// carried beside an unpacked tagged-union payload.
+std::optional<unsigned> getSimulationStorageBitWidth(::mlir::Type type);
+
 } // namespace talos::sim
 
 #endif // TALOS_DIALECT_SIMULATION_SIMULATIONTYPES_H

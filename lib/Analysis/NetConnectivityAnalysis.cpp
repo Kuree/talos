@@ -4,9 +4,9 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/OutputFormat.h"
-#include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
+#include "talos/Support/ContextCache.h"
 
 #include "llvm/ADT/DenseSet.h"
 
@@ -55,9 +55,9 @@ struct TopologyCache {
       entries;
 };
 /// Lives in the design's context, which owns the addresses the key and the
-/// digest stand for; see SimulationContextCache.h.
+/// digest stand for; see ContextCache.h.
 std::shared_ptr<TopologyCache> getTopologyCache(sim::SimDesignOp design) {
-  return sim::getContextCache<TopologyCache>(design->getContext());
+  return getContextCache<TopologyCache>(design->getContext());
 }
 IsolatedWireDriverTopology
 computeIsolatedWireDriverTopology(sim::SimDesignOp design);

@@ -79,6 +79,7 @@ add_mlir_library(TalosSimulationAnalysis
 
   LINK_COMPONENTS Analysis Core
   LINK_LIBS PUBLIC
+  TalosSupport
   TalosSimulationIR
   TalosScheduleIR
   TalosIR

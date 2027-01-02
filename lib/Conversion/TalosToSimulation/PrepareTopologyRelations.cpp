@@ -14,8 +14,8 @@
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
 #include "Detail.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/SymbolTable.h"
@@ -895,7 +895,7 @@ void DesignDescriptorMaterializer::freezeProceduralTypespecs() {
   });
   design.walk([&](Operation *operation) {
     observedOwner = operation;
-    for (NamedAttribute attribute : analysis::collectAttributes(operation))
+    for (NamedAttribute attribute : collectAttributes(operation))
       semanticWalker.walk(attribute.getValue());
   });
   semanticRoot->walk([&](Operation *source) {

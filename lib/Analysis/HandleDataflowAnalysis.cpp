@@ -12,9 +12,9 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
-#include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Support/ContextCache.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/xxhash.h"
 
@@ -718,7 +718,7 @@ struct HandleRevision {
 /// its revision is unchanged; any IR edit changes the key. Checking a revision
 /// walks the body once, far cheaper than solving it. Only the latest revision
 /// of each function is kept. Revisions identify IR by addresses, so the cache
-/// lives in the function's context (see SimulationContextCache.h).
+/// lives in the function's context (see ContextCache.h).
 class HandleResultCache {
 public:
   std::shared_ptr<const HandleDataflowResult>
@@ -747,7 +747,7 @@ private:
   DenseMap<Operation *, Entry> entries;
 };
 std::shared_ptr<HandleResultCache> getHandleResultCache(MLIRContext *context) {
-  return sim::getContextCache<HandleResultCache>(context);
+  return getContextCache<HandleResultCache>(context);
 }
 } // namespace
 

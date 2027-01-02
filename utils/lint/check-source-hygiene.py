@@ -106,6 +106,36 @@ if sim_transforms_cmake.is_file():
             "must not link TalosScheduleTransforms"
         )
 
+transforms_cmake = source / "lib/Transforms/CMakeLists.txt"
+if transforms_cmake.is_file():
+    text = strip_cmake_comments(transforms_cmake.read_text(encoding="utf-8"))
+    if re.search(r"\bTalosSimulationIR\b", text):
+        errors.append(
+            "lib/Transforms/CMakeLists.txt: "
+            "must not link TalosSimulationIR (use TalosSupport)"
+        )
+
+# Core dialect headers and implementations (excluding Dialect/*/Transforms/)
+# must not reach upward into talos/Analysis/.
+ANALYSIS_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"talos/Analysis/')
+for dialect_root in (source / "include/talos/Dialect", source / "lib/Dialect"):
+    if not dialect_root.is_dir():
+        continue
+    for path in sorted(dialect_root.rglob("*")):
+        if path.suffix not in {".h", ".cpp"} or not path.is_file():
+            continue
+        rel = path.relative_to(source).as_posix()
+        if "/Transforms/" in rel:
+            continue
+        for lineno, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            if ANALYSIS_INCLUDE_RE.match(line):
+                errors.append(
+                    f"{rel}:{lineno}: core dialect file must not include "
+                    "talos/Analysis/ headers"
+                )
+
 if (source / "include/talos/Dialect/Sim").exists():
     errors.append(
         "include/talos/Dialect/Sim: dead forwarding dialect directory must not exist"

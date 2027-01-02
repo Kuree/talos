@@ -17,7 +17,6 @@
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
@@ -27,6 +26,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Matchers.h"
@@ -1607,7 +1607,7 @@ public:
         sites[spawn.getCallee()].push_back(spawn);
         return;
       }
-      for (NamedAttribute attribute : analysis::collectAttributes(operation)) {
+      for (NamedAttribute attribute : collectAttributes(operation)) {
         // Attributes without elements cannot name a symbol.
         if (isa<IntegerAttr, StringAttr, UnitAttr, BoolAttr, FloatAttr,
                 DenseArrayAttr>(attribute.getValue()) ||

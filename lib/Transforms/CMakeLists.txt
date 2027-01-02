@@ -7,7 +7,7 @@ add_mlir_library(TalosTransforms
   TalosTransformsPassIncGen
 
   LINK_LIBS PUBLIC
-  TalosSimulationIR
+  TalosSupport
   MLIRControlFlowDialect
   MLIRControlFlowInterfaces
   MLIRIR

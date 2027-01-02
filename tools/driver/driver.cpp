@@ -40,6 +40,7 @@
 #include "talos/Frontend/Frontend.h"
 #include "talos/Frontend/SAIF.h"
 #include "talos/Frontend/UPF.h"
+#include "talos/Support/ContextCache.h"
 #include "talos/Version.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -1438,6 +1439,7 @@ static int executeCompilation(const InputArgList &args,
   }
 
   DialectRegistry registry;
+  talos::registerContextCache(registry);
   registry
       .insert<talos::ir::TalosDialect, talos::cov::CoverageDialect,
               talos::dpi::DPIDialect, talos::native::NativeDialect,

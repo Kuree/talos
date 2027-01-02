@@ -7,6 +7,7 @@
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationEnums.h"
+#include "talos/Dialect/Simulation/SimulationTypes.h"
 
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
@@ -91,7 +92,7 @@ private:
 /// Physical bit width used by the canonical simulation state and process
 /// frame representations. This includes fixed unpacked aggregates and the tag
 /// carried beside an unpacked tagged-union payload.
-std::optional<unsigned> getSimulationStorageBitWidth(mlir::Type type);
+using ::talos::sim::getSimulationStorageBitWidth;
 
 /// Whether a type contains four-state logic in canonical simulation storage.
 /// Managed handles are opaque two-state words even when their pointee types

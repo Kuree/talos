@@ -16,17 +16,6 @@
 using namespace mlir;
 
 namespace talos::analysis {
-std::optional<unsigned> getSimulationStorageBitWidth(Type type) {
-  if (sim::isSimulationHandleType(type) || sim::isManagedHandleType(type))
-    return sim::simulationHandleBitWidth;
-  if (std::optional<unsigned> packed = sim::getPackedWidth(type))
-    return packed;
-  std::optional<uint64_t> span = sim::getElementStorageSpan(type);
-  if (!span || *span == 0 || *span > std::numeric_limits<unsigned>::max())
-    return std::nullopt;
-  return static_cast<unsigned>(*span);
-}
-
 bool containsFourStateLogic(Type type) {
   AttrTypeWalker walker;
   // A member's declared default belongs to its initializer, not to the

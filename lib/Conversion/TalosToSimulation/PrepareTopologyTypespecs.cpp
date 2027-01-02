@@ -12,8 +12,8 @@
 #include "talos/Frontend/UPF.h"
 
 #include "Detail.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/SymbolTable.h"
@@ -898,7 +898,7 @@ void DesignDescriptorMaterializer::emitInterfaceTypespecs() {
                              builder.getStringAttr(""), op);
       });
     };
-    for (NamedAttribute named : analysis::collectAttributes(op))
+    for (NamedAttribute named : collectAttributes(op))
       if (inspectedAttributes.insert(named.getValue()).second)
         named.getValue().walk(inspectType);
     for (Type type : op->getOperandTypes())

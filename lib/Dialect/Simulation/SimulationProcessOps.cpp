@@ -10,7 +10,6 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "SimulationVerifiers.h"
-#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/ClockedSample.h"
 #include "talos/Dialect/Simulation/SimulationArrayCompare.h"
@@ -49,7 +48,7 @@
 using namespace mlir;
 
 static std::optional<unsigned> getOverrideBitWidth(Type type) {
-  return talos::analysis::getSimulationStorageBitWidth(type);
+  return talos::sim::getSimulationStorageBitWidth(type);
 }
 
 namespace talos::sim {
@@ -547,7 +546,7 @@ LogicalResult SimFuncOp::verify() {
     Type result = type.getResult(0);
     if (::talos::schedule::has<::talos::schedule::Field::OverrideEvaluator>(
             getOperation())) {
-      if (!analysis::getSimulationStorageBitWidth(result))
+      if (!getSimulationStorageBitWidth(result))
         return emitOpError(
             "override evaluator must return one fixed executable result");
     } else if (!isa<IntegerType, LogicType, FloatType>(result)) {

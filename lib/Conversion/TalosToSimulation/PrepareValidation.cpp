@@ -7,8 +7,8 @@
 
 #include "PrepareValidation.h"
 
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Coverage/CoverageDatabase.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "Detail.h"
 
@@ -674,7 +674,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
   // Many operations share an attribute value: resolve each value once.
   llvm::DenseMap<Attribute, SmallVector<SymbolRefAttr, 0>> unresolvedReferences;
   result.root->walk([&](Operation *op) {
-    for (NamedAttribute named : analysis::collectAttributes(op)) {
+    for (NamedAttribute named : collectAttributes(op)) {
       if (!named.getName().strref().ends_with("_symbol"))
         continue;
       auto [entry, inserted] =
@@ -1582,7 +1582,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         }
       }
     }
-    for (NamedAttribute attr : analysis::collectAttributes(op)) {
+    for (NamedAttribute attr : collectAttributes(op)) {
       // Many operations share an attribute value: walk each value once.
       auto [entry, inserted] =
           objectTypesByAttribute.try_emplace(attr.getValue());

@@ -1,7 +1,6 @@
 //===- Inline.cpp - Talos-owned simulation inlining policy ------------===//
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -9,6 +8,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "mlir/Analysis/CallGraph.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -516,7 +516,7 @@ void TalosSimInlinePass::runOnOperation() {
   };
   DenseMap<Operation *, SymbolUseSummary> symbolUses;
   design.walk([&](Operation *user) {
-    for (NamedAttribute named : analysis::collectAttributes(user))
+    for (NamedAttribute named : collectAttributes(user))
       named.getValue().walk([&](SymbolRefAttr reference) {
         if (!reference.getNestedReferences().empty())
           return;
@@ -868,7 +868,7 @@ void TalosSimInlinePass::runOnOperation() {
       markVirtualTargets(call.getSignatureId(), call.getReceiver());
       return WalkResult::advance();
     }
-    for (NamedAttribute named : analysis::collectAttributes(op))
+    for (NamedAttribute named : collectAttributes(op))
       named.getValue().walk([&](SymbolRefAttr reference) {
         if (!reference.getNestedReferences().empty())
           return;

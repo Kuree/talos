@@ -16,6 +16,7 @@
 #include "talos/Dialect/Talos/TalosDialect.h"
 #include "talos/Dialect/Talos/Transforms/Passes.h"
 #include "talos/Dialect/UPF/UPFDialect.h"
+#include "talos/Support/ContextCache.h"
 #include "talos/Transforms/Passes.h"
 
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
@@ -94,6 +95,7 @@ int main(int argc, char **argv) {
 #endif
 
   mlir::DialectRegistry registry;
+  talos::registerContextCache(registry);
   mlir::registerAllDialects(registry);
   registry.insert<
       talos::ir::TalosDialect, talos::upf::UPFDialect,

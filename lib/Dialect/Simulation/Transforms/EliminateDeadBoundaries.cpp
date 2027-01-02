@@ -1,10 +1,10 @@
 //===- EliminateDeadBoundaries.cpp - Prune simulation boundaries --------===//
 
 #include "EliminateDeadBoundaries.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -70,7 +70,7 @@ static bool isDPIExportMetadata(StringRef name) {
 
 static bool hasUnknownOperationMetadata(Operation *operation,
                                         bool allowDPIExport = false) {
-  for (NamedAttribute named : analysis::collectAttributes(operation)) {
+  for (NamedAttribute named : collectAttributes(operation)) {
     StringRef name = named.getName().strref();
     if (sim::metadata::isCompilerMetadata(name) &&
         !sim::metadata::isKnownOperation(name) &&
@@ -155,7 +155,7 @@ getDPIOutputArguments(sim::SimFuncOp function) {
 }
 
 static bool hasCompiledSiteMetadata(Operation *operation) {
-  for (NamedAttribute named : analysis::collectAttributes(operation))
+  for (NamedAttribute named : collectAttributes(operation))
     if (isa<schedule::ContinuationSiteAttr, schedule::TimingSiteAttr,
             schedule::NBASiteAttr, schedule::EventSiteAttr>(named.getValue()))
       return true;
@@ -194,7 +194,7 @@ static LogicalResult validateDictionaryArray(Operation *owner, ArrayAttr attrs,
 static unsigned countSymbolReferences(Operation *operation,
                                       SymbolRefAttr reference) {
   unsigned count = 0;
-  for (NamedAttribute named : analysis::collectAttributes(operation))
+  for (NamedAttribute named : collectAttributes(operation))
     named.getValue().walk([&](SymbolRefAttr candidate) {
       if (candidate == reference)
         ++count;

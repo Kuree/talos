@@ -44,6 +44,7 @@ add_mlir_library(TalosSimulationIR
   TalosVPIObjectModelIncGen
 
   LINK_LIBS PUBLIC
+  TalosSupport
   TalosCoverageIR
   TalosDPIIR
   TalosNativeIR

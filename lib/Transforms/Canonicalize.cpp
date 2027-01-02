@@ -1,7 +1,7 @@
 //===- Canonicalize.cpp - Canonicalize reachable operations ---------------===//
 
 #include "mlir/Rewrite/PatternApplicator.h"
-#include "talos/Dialect/Simulation/SimulationContextCache.h"
+#include "talos/Support/ContextCache.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "talos/Transforms/Passes.h"
 
@@ -34,7 +34,8 @@ struct TalosCanonicalizePass final
 
   LogicalResult initialize(MLIRContext *context) override {
     matcher.reset();
-    auto cache = sim::getContextCache<CanonicalPatterns>(context);
+    attachContextCache(context);
+    auto cache = getContextCache<CanonicalPatterns>(context);
     auto dialects = context->getLoadedDialects();
     auto operations = context->getRegisteredOperations();
     std::lock_guard<std::mutex> lock(cache->mutex);

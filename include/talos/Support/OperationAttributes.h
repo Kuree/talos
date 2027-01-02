@@ -1,7 +1,7 @@
 //===- OperationAttributes.h - Attributes without a dictionary -*- C++ -*-===//
 
-#ifndef TALOS_ANALYSIS_OPERATIONATTRIBUTES_H
-#define TALOS_ANALYSIS_OPERATIONATTRIBUTES_H
+#ifndef TALOS_SUPPORT_OPERATIONATTRIBUTES_H
+#define TALOS_SUPPORT_OPERATIONATTRIBUTES_H
 
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/STLExtras.h"
@@ -9,7 +9,7 @@
 
 #include <optional>
 
-namespace talos::analysis {
+namespace talos {
 
 /// The named attributes of `op` in name order, as `op->getAttrs()` lists
 /// them: the discardable attributes and the inherent ones (its ODS attributes
@@ -35,6 +35,6 @@ collectAttributes(mlir::Operation *op) {
   return attributes;
 }
 
-} // namespace talos::analysis
+} // namespace talos
 
-#endif // TALOS_ANALYSIS_OPERATIONATTRIBUTES_H
+#endif // TALOS_SUPPORT_OPERATIONATTRIBUTES_H

@@ -1,17 +1,17 @@
 //===- SimulationDialect.cpp - Executable simulation dialect ------------===//
 
 #include "SimulationVerifiers.h"
-#include "talos/Analysis/OperationAttributes.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
-#include "talos/Dialect/Simulation/SimulationContextCache.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/WaitReadTable.h"
 #include "talos/Runtime/StableHash.h"
+#include "talos/Support/ContextCache.h"
+#include "talos/Support/OperationAttributes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -225,7 +225,7 @@ bool containsLateInlineMetadata(SimDesignOp design) {
         if (auto function = dyn_cast<SimFuncOp>(operation))
           if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
             return WalkResult::interrupt();
-        for (NamedAttribute named : analysis::collectAttributes(operation))
+        for (NamedAttribute named : collectAttributes(operation))
           if (isa<schedule::ContinuationSiteAttr, schedule::TimingSiteAttr,
                   schedule::NBASiteAttr, schedule::EventSiteAttr>(
                   named.getValue()))
@@ -1150,34 +1150,9 @@ LogicalResult TalosSimulationDialect::verifyRegionArgAttribute(
   return verifyDeclaredAttribute(operation, attribute);
 }
 
-namespace {
-/// Backs getOrCreateContextCache. A dialect owns its interfaces, and the
-/// context destroys its dialects with itself.
-struct ContextCacheStore : public DialectInterface::Base<ContextCacheStore> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ContextCacheStore)
-  explicit ContextCacheStore(Dialect *dialect) : Base(dialect) {}
-  std::mutex mutex;
-  llvm::DenseMap<const void *, std::shared_ptr<void>> caches;
-};
-} // namespace
-
-std::shared_ptr<void>
-getOrCreateContextCache(MLIRContext *context, const void *key,
-                        llvm::function_ref<std::shared_ptr<void>()> make) {
-  auto *dialect = context->getLoadedDialect<TalosSimulationDialect>();
-  auto *store =
-      dialect ? dialect->getRegisteredInterface<ContextCacheStore>() : nullptr;
-  if (!store)
-    return make();
-  std::lock_guard<std::mutex> lock(store->mutex);
-  std::shared_ptr<void> &cache = store->caches[key];
-  if (!cache)
-    cache = make();
-  return cache;
-}
-
 void TalosSimulationDialect::initialize() {
-  addInterfaces<TalosSimulationInlinerInterface, ContextCacheStore>();
+  talos::attachContextCache(getContext());
+  addInterfaces<TalosSimulationInlinerInterface>();
   addAttributes<
 #define GET_ATTRDEF_LIST
 #include "talos/Dialect/Simulation/SimulationAttrs.cpp.inc"

@@ -6,7 +6,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "SimulationVerifiers.h"
-#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/StableHash.h"
@@ -635,7 +634,7 @@ UnpackedArrayType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
       return emitError() << "array requires an array storage layout";
     uint64_t count = left >= right ? uint64_t(left) - uint64_t(right) + 1
                                    : uint64_t(right) - uint64_t(left) + 1;
-    auto span = analysis::getSimulationStorageBitWidth(elementType);
+    auto span = getSimulationStorageBitWidth(elementType);
     if (!count || !span || *span > storage.getStride() * 8 ||
         storage.getSize() / storage.getStride() != count ||
         storage.getSize() % storage.getStride())
@@ -746,9 +745,8 @@ UnpackedStructType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
     for (auto [fieldAttr, offset] :
          llvm::zip(fields, storage.getOffsets().asArrayRef())) {
       auto field = dyn_cast<FieldAttr>(fieldAttr);
-      auto span = field
-                      ? analysis::getSimulationStorageBitWidth(field.getType())
-                      : std::nullopt;
+      auto span =
+          field ? getSimulationStorageBitWidth(field.getType()) : std::nullopt;
       if (!span || offset < 0 || uint64_t(offset) * 8 < end ||
           uint64_t(offset) > storage.getSize() ||
           *span > (storage.getSize() - offset) * 8)
@@ -907,13 +905,24 @@ ArgumentRefType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 LogicalResult
 ObserverType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                      Type resultType) {
-  if (!analysis::getSimulationStorageBitWidth(resultType))
+  if (!getSimulationStorageBitWidth(resultType))
     return emitError() << "observer result must have fixed executable storage";
   if (auto integer = dyn_cast<IntegerType>(resultType);
       integer && (!integer.isSignless() || integer.getWidth() == 0))
     return emitError()
            << "observer integer result must be nonempty and signless";
   return success();
+}
+
+std::optional<unsigned> getSimulationStorageBitWidth(Type type) {
+  if (isSimulationHandleType(type) || isManagedHandleType(type))
+    return simulationHandleBitWidth;
+  if (std::optional<unsigned> packed = getPackedWidth(type))
+    return packed;
+  std::optional<uint64_t> span = getElementStorageSpan(type);
+  if (!span || *span == 0 || *span > std::numeric_limits<unsigned>::max())
+    return std::nullopt;
+  return static_cast<unsigned>(*span);
 }
 
 LogicalResult verifyNonnegative(Operation *op, IntegerAttr attr,
