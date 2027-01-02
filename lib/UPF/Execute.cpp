@@ -843,15 +843,22 @@ struct Session {
   }
   void markPrimaryAssociations(std::set<std::string> sets) {
     // Whole-set associations propagate to functions connected later (6.10).
-    bool changed;
-    do {
-      changed = false;
-      for (auto &[a, b] : setAssociations)
-        if (sets.count(a) || sets.count(b)) {
-          changed |= sets.insert(a).second;
-          changed |= sets.insert(b).second;
-        }
-    } while (changed);
+    std::map<std::string, std::vector<std::string>> adj;
+    for (const auto &[a, b] : setAssociations) {
+      adj[a].push_back(b);
+      adj[b].push_back(a);
+    }
+    std::vector<std::string> worklist(sets.begin(), sets.end());
+    while (!worklist.empty()) {
+      std::string current = std::move(worklist.back());
+      worklist.pop_back();
+      auto found = adj.find(current);
+      if (found == adj.end())
+        continue;
+      for (const std::string &neighbor : found->second)
+        if (sets.insert(neighbor).second)
+          worklist.push_back(neighbor);
+    }
     for (auto &[name, domain] : domains)
       if (sets.count(domain.primary))
         domain.primaryAssociated = true;
@@ -4712,18 +4719,30 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
                << "supply expression must reference the set's power or ground "
                   "function (IEEE 1801-2018 6.5.6a)";
     }
-  bool changed;
-  do {
-    changed = false;
-    for (auto &[a, b] : session.setAssociations) {
-      auto &left = session.supplySets.at(a).required;
-      auto &right = session.supplySets.at(b).required;
-      for (auto function : left)
-        changed |= right.insert(function).second;
-      for (auto function : right)
-        changed |= left.insert(function).second;
+  {
+    std::map<std::string, std::vector<std::string>> adj;
+    for (const auto &[a, b] : session.setAssociations) {
+      adj[a].push_back(b);
+      adj[b].push_back(a);
     }
-  } while (changed);
+    std::set<std::string> visited;
+    for (const auto &[root, _] : adj) {
+      if (!visited.insert(root).second)
+        continue;
+      std::vector<std::string> component{root};
+      std::set<std::string> combined;
+      for (size_t idx = 0; idx != component.size(); ++idx) {
+        const std::string &current = component[idx];
+        const auto &req = session.supplySets.at(current).required;
+        combined.insert(req.begin(), req.end());
+        for (const std::string &neighbor : adj.at(current))
+          if (visited.insert(neighbor).second)
+            component.push_back(neighbor);
+      }
+      for (const std::string &member : component)
+        session.supplySets.at(member).required = combined;
+    }
+  }
   if (failed(checkDeclaredRequired()))
     return failure();
   for (auto &[name, set] : session.supplySets)

@@ -180,25 +180,34 @@ struct Lowering {
     for (auto fn : o.functions)
       if (opaque.contains(fn) || dpi::has<dpi::Export>(fn))
         unsupported.insert(fn);
-    bool changed;
-    do {
-      changed = false;
-      for (auto fn : o.functions)
-        for (auto target : callees[fn]) {
+    SmallVector<sim::SimFuncOp> worklist;
+    DenseSet<sim::SimFuncOp> queued;
+    for (auto fn : o.functions)
+      if ((unsupported.contains(fn) || !roles[fn].empty()) &&
+          queued.insert(fn).second)
+        worklist.push_back(fn);
+    while (!worklist.empty()) {
+      sim::SimFuncOp fn = worklist.pop_back_val();
+      queued.erase(fn);
+      bool isUnsupported = unsupported.contains(fn);
+      std::set<unsigned> fnRoles = roles[fn];
+      for (auto target : callees[fn]) {
+        if (++contextWork > (1u << 20))
+          return fn.emitError(
+              "UPF caller-context analysis exceeds supported work");
+        bool grew = false;
+        if (isUnsupported)
+          grew |= unsupported.insert(target).second;
+        for (auto role : fnRoles) {
           if (++contextWork > (1u << 20))
             return fn.emitError(
                 "UPF caller-context analysis exceeds supported work");
-          if (unsupported.contains(fn))
-            changed |= unsupported.insert(target).second;
-          // The map can grow when it gets the entry of the target.
-          for (auto role : std::set<unsigned>(roles[fn])) {
-            if (++contextWork > (1u << 20))
-              return fn.emitError(
-                  "UPF caller-context analysis exceeds supported work");
-            changed |= roles[target].insert(role).second;
-          }
+          grew |= roles[target].insert(role).second;
         }
-    } while (changed);
+        if (grew && queued.insert(target).second)
+          worklist.push_back(target);
+      }
+    }
     return success();
   }
   FailureOr<Origins> origins(Value reference) {
@@ -415,25 +424,38 @@ struct Lowering {
       if (walk.wasInterrupted())
         return failure();
     }
-    bool changed;
-    do {
-      changed = false;
-      for (auto fn : o.functions)
-        for (auto callee : callees[fn]) {
+    DenseMap<sim::SimFuncOp, SmallVector<sim::SimFuncOp>> directCallers;
+    for (auto fn : o.functions)
+      for (auto callee : callees[fn])
+        directCallers[callee].push_back(fn);
+    SmallVector<sim::SimFuncOp> worklist;
+    DenseSet<sim::SimFuncOp> queued;
+    for (auto fn : o.functions)
+      if ((relevant.contains(fn) || !needed[fn].empty()) &&
+          queued.insert(fn).second)
+        worklist.push_back(fn);
+    while (!worklist.empty()) {
+      sim::SimFuncOp callee = worklist.pop_back_val();
+      queued.erase(callee);
+      bool isRelevant = relevant.contains(callee);
+      std::set<unsigned> calleeNeeded = needed[callee];
+      for (auto fn : directCallers[callee]) {
+        if (++contextWork > (1u << 20))
+          return fn.emitError(
+              "UPF caller-context analysis exceeds supported work");
+        bool grew = false;
+        if (isRelevant)
+          grew |= relevant.insert(fn).second;
+        for (unsigned domain : calleeNeeded) {
           if (++contextWork > (1u << 20))
             return fn.emitError(
                 "UPF caller-context analysis exceeds supported work");
-          if (relevant.contains(callee))
-            changed |= relevant.insert(fn).second;
-          // The map can grow when it gets the entry of the caller.
-          for (unsigned domain : std::set<unsigned>(needed[callee])) {
-            if (++contextWork > (1u << 20))
-              return fn.emitError(
-                  "UPF caller-context analysis exceeds supported work");
-            changed |= needed[fn].insert(domain).second;
-          }
+          grew |= needed[fn].insert(domain).second;
         }
-    } while (changed);
+        if (grew && queued.insert(fn).second)
+          worklist.push_back(fn);
+      }
+    }
     for (auto fn : o.functions)
       if (relevant.contains(fn) &&
           fn.getEntryKind() == sim::EntryKind::Function) {
