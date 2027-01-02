@@ -48,45 +48,7 @@ int main(int argc, char **argv) {
   talos::registerTalosToSimulationPipeline();
   talos::registerTalosSimPreparePipeline();
 #ifdef TALOS_INCLUDE_TESTS
-  talos::registerAccessFootprintAnalysisTestPass();
-  talos::registerActivationMemoryAnalysisTestPass();
-  talos::registerActivationPhaseAnalysisTestPass();
-  talos::registerActivationSupportAnalysisTestPass();
-  talos::registerBytecodeImageTestPass();
-  talos::registerClockInferenceAnalysisTestPass();
-  talos::registerDPIEffectAnalysisTestPass();
-  talos::registerVPIGateExposureAnalysisTestPass();
-  talos::registerClassDispatchAnalysisTestPass();
-  talos::registerNativeMethodEligibilityAnalysisTestPass();
-  talos::registerBytecodeBootstrapTestPass();
-  talos::registerCombinationalDependencyAnalysisTestPass();
-  talos::registerCoverageSchemaTestPass();
-  talos::registerStorageWriteAnalysisTestPass();
-  talos::registerTaskActivationAnalysisTestPass();
-  talos::registerWaitStabilityAnalysisTestPass();
-  talos::registerManagedClassLayoutAnalysisTestPass();
-  talos::registerLocalStorageAnalysisTestPass();
-  talos::registerLocalUnknownAnalysisTestPass();
-  talos::registerSteadyUnknownAnalysisTestPass();
-  talos::registerNativeAOTAnalysisTestPass();
-  talos::registerMonitorWatchTestPass();
-  talos::registerWaiterLoadTestPass();
-  talos::registerNativeSizeCensusTestPass();
-  talos::registerNativeStateLayoutAnalysisTestPass();
-  talos::registerProcessWriteAnalysisTestPass();
-  talos::registerRandomProgramTestPass();
-  talos::registerRedundantWakeupAnalysisTestPass();
-  talos::registerSimulationProcessFrameAnalysisTestPass();
-  talos::registerSimulationScheduleAnalysisTestPass();
-  talos::registerSimulationVPIAnalysisTestPass();
-  talos::registerStaticSpecializationAnalysisTestPass();
-  talos::registerSourceAssignmentAnalysisTestPass();
-  talos::registerSourcePurityAnalysisTestPass();
-  talos::registerSourceNameAnalysisTestPass();
-  talos::registerStateDomainTestPasses();
-  talos::registerModuleTestPasses();
-  talos::registerNativeBackendTestPipeline();
-  talos::registerValueInterfacesTestPass();
+  talos::registerAllAnalysisTestPasses();
 #endif
 
   mlir::DialectRegistry registry;
