@@ -92,7 +92,8 @@ public:
       return success();
     const APInt &mask = *results.front()->getValue().bits;
     auto put = [&](unsigned index, const APInt &bits) {
-      if (bits.getBitWidth() != bitWidth(op->getOperand(index)))
+      if (sim::getPackedWidth(op->getOperand(index).getType()) !=
+          bits.getBitWidth())
         return setToExitState(operands[index]);
       propagateIfChanged(operands[index],
                          operands[index]->meet(Demand{{bits}}));
@@ -136,6 +137,8 @@ public:
       // offsets (IEEE 1800-2023 7.2.1, 7.4.1). Undemanded bits, including
       // undriven Z padding, are not observed by an element extraction.
       unsigned width = bitWidth(extract.getInput());
+      if (sim::getPackedWidth(extract.getInput().getType()) != width)
+        return full();
       auto placement = bits::subelementPlacement(extract.getInput().getType(),
                                                  extract.getIndex(), width);
       if (!placement || placement->second != mask.getBitWidth())
@@ -144,7 +147,10 @@ public:
       input.insertBits(mask, placement->first);
       put(0, input);
     } else if (auto extract = dyn_cast<sim::SimLogicExtractOp>(op)) {
-      APInt input(bitWidth(extract.getInput()), 0);
+      unsigned width = bitWidth(extract.getInput());
+      if (sim::getPackedWidth(extract.getInput().getType()) != width)
+        return full();
+      APInt input(width, 0);
       if (mask.getBitWidth() > input.getBitWidth() ||
           extract.getLowBit() > input.getBitWidth() - mask.getBitWidth())
         return full();
@@ -182,6 +188,8 @@ public:
       }
     } else if (auto resize = dyn_cast<sim::SimLogicResizeOp>(op)) {
       unsigned width = bitWidth(resize.getInput());
+      if (sim::getPackedWidth(resize.getInput().getType()) != width)
+        return full();
       APInt input = mask.zextOrTrunc(width);
       if (resize.getIsSigned() && width < mask.getBitWidth() &&
           !mask.lshr(width).isZero())
