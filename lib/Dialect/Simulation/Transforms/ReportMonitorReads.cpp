@@ -57,14 +57,20 @@ SmallVector<Signal, 1> getSignals(const HandleDataflowResult &handles,
   return signals;
 }
 
-/// Whether `handle` selects from storage that this activation allocated.
+/// Whether `handle` projects directly from local storage allocated by this
+/// activation (IEEE 1800-2023 21.2.3: never trace through non-view operands
+/// such as an `arith.select` condition or a loaded handle).
 bool isOwnStorage(Value handle) {
   while (Operation *view = handle.getDefiningOp()) {
     if (isa<sim::SimRefAllocOp>(view))
       return true;
-    if (view->getNumOperands() == 0)
-      return false;
-    handle = view->getOperand(0);
+    if (isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+            sim::SimRefArrayElementOp, sim::SimRefSubelementOp,
+            sim::SimArgumentRefFromRefOp, sim::SimArgumentRefRetypeOp>(view)) {
+      handle = view->getOperand(0);
+      continue;
+    }
+    return false;
   }
   return false;
 }
