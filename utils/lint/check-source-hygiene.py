@@ -18,6 +18,7 @@ source = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
 
 USING_NS_RE = re.compile(r"^\s*using\s+namespace\b")
 MLIR_OPTRAIT_NS_RE = re.compile(r"^\s*namespace\s+mlir::OpTrait\b")
+PASS_WRAPPER_RE = re.compile(r"\bPassWrapper\b")
 MILESTONE_RE = re.compile(r"\btwo-tier\s+[BPVQ]\d+[a-z]?\b", re.IGNORECASE)
 PRIVATE_RUNTIME_INCLUDE_RE = re.compile(
     r'^\s*#\s*include\s*[<"].*runtime[/\\]lib[/\\]'
@@ -75,6 +76,14 @@ for directory in ("include", "lib", "tools"):
             if path.suffix in {".h", ".cpp"} and MLIR_OPTRAIT_NS_RE.match(line):
                 errors.append(
                     f"{rel}:{lineno}: do not inject traits into `namespace mlir::OpTrait`"
+                )
+            if (
+                rel.startswith("lib/")
+                and path.suffix in {".h", ".cpp"}
+                and PASS_WRAPPER_RE.search(line)
+            ):
+                errors.append(
+                    f"{rel}:{lineno}: define passes in TableGen Passes.td instead of inheriting PassWrapper"
                 )
             if PRIVATE_RUNTIME_INCLUDE_RE.match(line):
                 errors.append(

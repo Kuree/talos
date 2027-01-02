@@ -619,7 +619,6 @@ struct NativePhysicalPartitions;
 mlir::FailureOr<std::shared_ptr<NativePhysicalPartitions>>
 prepareNativePartitionManifest(mlir::ModuleOp module,
                                mlir::AnalysisManager manager);
-std::unique_ptr<mlir::Pass> createInventoryNativeFunctionSymbolsPass();
 mlir::LogicalResult
 publishNativePartitionManifest(mlir::ModuleOp module,
                                const NativePhysicalPartitions &inventory);
@@ -1023,7 +1022,6 @@ void materializeUnknownSummary(mlir::ModuleOp module,
                                const NativeStateLayout &layout);
 /// Instrument every store into the generated unknown plane of a summarized
 /// root to set the root's summary bit when it writes X or Z.
-std::unique_ptr<mlir::Pass> createPublishNativeUnknownSummaryPass();
 mlir::LogicalResult
 prepareNativeUnknownSummaryPublication(mlir::ModuleOp module,
                                        mlir::AnalysisManager manager);

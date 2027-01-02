@@ -20,10 +20,5 @@ inline auto nativeRankStrategyValues() {
 void buildNativeProcesses(mlir::OpPassManager &, bool nativeWords,
                           bool nativeAggregates,
                           NativeRankTrial *trial = nullptr);
-
-std::unique_ptr<mlir::Pass>
-createRankNativeProcessesPass(analysis::NativeRankStrategy strategy,
-                              bool nativeWords, bool nativeAggregates);
-void registerNativeRankPlanningPass();
 } // namespace talos::detail
 #endif

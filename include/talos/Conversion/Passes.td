@@ -323,6 +323,29 @@ def TalosSimEraseBytecodeOwnerReleasesPass
   }];
 }
 
+def TalosSimMaterializeVPIClassDispatchPass
+    : Pass<"talos-sim-materialize-vpi-class-dispatch",
+           "talos::sim::SimDesignOp"> {
+  let summary = "Record VPI class call dispatch contracts before devirtualization";
+  let description = [{
+    Materializes explicit `simulation.vpi_class_call_dispatch` declarations for
+    virtual calls carrying VPI call-site metadata so later devirtualization or
+    inlining preserves source class-method dispatch contracts.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
+def TalosSimPruneUnusedInitializationBindingsPass
+    : Pass<"talos-sim-prune-unused-initialization-bindings",
+           "talos::sim::SimDesignOp"> {
+  let summary = "Remove random initialization bindings when unused by the design";
+  let description = [{
+    Removes `simulation.random.initialization_enter` and
+    `simulation.random.initialization_leave` scopes in closed designs that
+    neither observe random streams nor depend on logical process identity.
+  }];
+}
+
 def TalosSimInstrumentVPIFramesPass
     : Pass<"talos-sim-instrument-vpi-frames", "talos::sim::SimDesignOp"> {
   let summary = "Bind source call sites to procedural VPI frame handoffs";
@@ -1181,6 +1204,122 @@ def LowerNativeWordRegionsPass
     replaces `schedule.word.yield` with branches to the following block.
   }];
   let dependentDialects = ["mlir::cf::ControlFlowDialect"];
+}
+
+def RankNativeProcessesPass
+    : Pass<"schedule-rank-native-processes", "mlir::ModuleOp"> {
+  let summary = "Plan and materialize native processes using the selected rank analysis";
+  let description = [{
+    Runs native process planning and materialization using either heuristic
+    dependency ranking or bounded Z3 ranking, accepting a reordered plan only
+    when it preserves the emitted layout certificates.
+  }];
+  let options = [
+    Option<"strategy", "native-rank", "talos::analysis::NativeRankStrategy",
+           "talos::analysis::NativeRankStrategy::Heuristic",
+           "Native evaluator rank analysis",
+           [{llvm::cl::values(
+               clEnumValN(talos::analysis::NativeRankStrategy::Heuristic,
+                          "heuristic", "Dependency traversal"),
+               clEnumValN(talos::analysis::NativeRankStrategy::Z3, "z3",
+                          "Constrained native evaluator ranking"))}]>,
+    Option<"nativeWords", "native-words", "bool", "true",
+           "Optimize independent native word lanes">,
+    Option<"nativeAggregates", "native-aggregates", "bool", "true",
+           "Forward proved native SSA array elements">
+  ];
+}
+
+def ThreadNativeProcessCFGPass
+    : Pass<"thread-native-process-cfg", "talos::sim::SimFuncOp"> {
+  let summary = "Thread suspension-live values through one process CFG";
+  let description = [{
+    Rewrites a suspending `simulation.func` so SSA values live across
+    suspensions pass through explicit CFG block arguments before frame
+    planning.
+  }];
+}
+
+def PrepareNativeFunctionFramePass
+    : Pass<"prepare-native-function-frame", "talos::sim::SimFuncOp"> {
+  let summary = "Compute and annotate the native coroutine frame of one function";
+  let description = [{
+    Runs native process frame analysis on one `simulation.func` and attaches
+    continuation IDs and wait offsets to its suspending operations.
+  }];
+  let dependentDialects = ["talos::schedule::ScheduleDialect"];
+}
+
+def PublishNativeFunctionFramePass
+    : Pass<"publish-native-function-frame", "talos::sim::SimFuncOp"> {
+  let summary = "Publish one prepared native function frame to pipeline state";
+  let description = [{
+    Moves the cached per-function frame and continuation table into the parent
+    module's native pipeline analysis slot without modifying IR.
+  }];
+}
+
+def PromoteNativeGroupFunctionPass
+    : Pass<"promote-native-group-function", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Promote group state planes in one lowered native LLVM function";
+  let description = [{
+    Promotes value and unknown state-plane windows to SSA inside one residual
+    LLVM function using cached group-promotion inputs from the enclosing module.
+  }];
+  let dependentDialects = [
+    "mlir::LLVM::LLVMDialect",
+    "talos::schedule::ScheduleDialect",
+    "talos::native::NativeDialect"
+  ];
+}
+
+def PublishNativeUnknownSummaryPass
+    : Pass<"publish-native-unknown-summary", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Instrument unknown-plane writes to update root unknown summaries";
+  let description = [{
+    Instruments stores, copies, and escapes of unknown state-plane memory in
+    one LLVM function so root unknown summary bits stay sound for guarded
+    two-state checks.
+  }];
+  let dependentDialects = [
+    "mlir::LLVM::LLVMDialect",
+    "talos::schedule::ScheduleDialect",
+    "talos::native::NativeDialect"
+  ];
+}
+
+def NativeFunctionFinalizationPass
+    : Pass<"talos-native-finalize-function", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Legalize wide bitwise planes and finalize native function policy";
+  let description = [{
+    Splits very wide closed bitwise integer planes into 64-bit word vectors,
+    scopes and shares output temporaries, removes consumed source-owner
+    metadata, and applies native function alignment and inlining policy.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
+def InventoryNativeFunctionSymbolsPass
+    : Pass<"inventory-native-function-symbols", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Collect cross-partition symbol references for one LLVM function";
+  let description = [{
+    Records cross-partition symbol references of one `llvm.func` into the
+    enclosing module's cached partition inventory without modifying IR.
+  }];
+}
+
+def PublishNativeFunctionProofsPass
+    : Pass<"publish-native-function-proofs", "mlir::LLVM::LLVMFuncOp"> {
+  let summary = "Emit scoped proof invalidation writes for one LLVM function";
+  let description = [{
+    Instruments canonical state writes in one `llvm.func` that can invalidate
+    cached promotion range proofs and removes consumed write-range metadata.
+  }];
+  let dependentDialects = [
+    "mlir::LLVM::LLVMDialect",
+    "talos::schedule::ScheduleDialect",
+    "talos::native::NativeDialect"
+  ];
 }
 
 #endif // TALOS_CONVERSION_PASSES_TD

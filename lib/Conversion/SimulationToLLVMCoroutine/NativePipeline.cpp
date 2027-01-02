@@ -68,9 +68,13 @@ void buildSimulationToLLVMCoroutinePipeline(
     analysis::NativeRankStrategy strategy) {
   if (strategy == NativeRankStrategy::Heuristic)
     detail::buildNativeProcesses(manager, nativeWords, nativeAggregates);
-  else
-    manager.addPass(detail::createRankNativeProcessesPass(strategy, nativeWords,
-                                                          nativeAggregates));
+  else {
+    RankNativeProcessesPassOptions rankOptions;
+    rankOptions.strategy = strategy;
+    rankOptions.nativeWords = nativeWords;
+    rankOptions.nativeAggregates = nativeAggregates;
+    manager.addPass(createRankNativeProcessesPass(rankOptions));
+  }
 
   manager.addPass(createThinNativeGCCollectionsPass());
   manager.addPass(createLowerNativeGCCollectionsPass());
@@ -100,7 +104,6 @@ void buildNativeLLVMFinalizationPipeline(mlir::OpPassManager &manager) {
   manager.addPass(createFinalizeNativeFunctionsPass());
 }
 void registerSimulationToLLVMCoroutinePipeline() {
-  detail::registerNativeRankPlanningPass();
   struct Options : mlir::PassPipelineOptions<Options> {
     Option<NativeRankStrategy> strategy{
         *this, "native-rank", llvm::cl::desc("Native evaluator rank analysis"),

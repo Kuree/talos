@@ -27,6 +27,7 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMPLANNATIVEPARTITIONSPASS
+#define GEN_PASS_DEF_INVENTORYNATIVEFUNCTIONSYMBOLSPASS
 #include "talos/Conversion/Passes.h.inc"
 
 namespace {
@@ -382,14 +383,10 @@ struct NativeFunctionSymbolUses {
 };
 
 class InventoryNativeFunctionSymbolsPass final
-    : public PassWrapper<InventoryNativeFunctionSymbolsPass,
-                         OperationPass<LLVM::LLVMFuncOp>> {
+    : public impl::InventoryNativeFunctionSymbolsPassBase<
+          InventoryNativeFunctionSymbolsPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      InventoryNativeFunctionSymbolsPass)
-  StringRef getArgument() const final {
-    return "inventory-native-function-symbols";
-  }
+  using Base::Base;
   void runOnOperation() override {
     auto function = getOperation();
     auto cached = getCachedParentAnalysis<NativePartitionInputs>(
@@ -583,10 +580,6 @@ prepareNativePartitionManifest(ModuleOp module, AnalysisManager manager) {
       native::set<native::Partition>(symbol.operation,
                                      builder.getStringAttr(symbol.partition));
   return inputs.inventory;
-}
-
-std::unique_ptr<Pass> createInventoryNativeFunctionSymbolsPass() {
-  return std::make_unique<InventoryNativeFunctionSymbolsPass>();
 }
 
 LogicalResult

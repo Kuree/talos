@@ -38,6 +38,8 @@ namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMFINALIZEPASS
 #define GEN_PASS_DEF_TALOSSIMINSTRUMENTVPIFRAMESPASS
+#define GEN_PASS_DEF_TALOSSIMMATERIALIZEVPICLASSDISPATCHPASS
+#define GEN_PASS_DEF_TALOSSIMPRUNEUNUSEDINITIALIZATIONBINDINGSPASS
 #include "talos/Conversion/Passes.h.inc"
 
 namespace {
@@ -47,10 +49,10 @@ using namespace talos::simlowering;
 // Capture the actual typed dispatch contract before executable devirtualization
 // or inlining replaces executable call operations. Source calls keep symbolic
 // class/method identity; the encoder derives concrete targets independently.
-struct MaterializeVPIClassDispatchPass
-    : PassWrapper<MaterializeVPIClassDispatchPass,
-                  OperationPass<sim::SimDesignOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MaterializeVPIClassDispatchPass)
+struct TalosSimMaterializeVPIClassDispatchPass
+    : impl::TalosSimMaterializeVPIClassDispatchPassBase<
+          TalosSimMaterializeVPIClassDispatchPass> {
+  using Base::Base;
 
   void runOnOperation() override {
     auto design = getOperation();
@@ -466,11 +468,10 @@ public:
 // Inspect lowered effects after pruning: direct calls/spawns are represented
 // by the complete sibling function inventory, while foreign calls and external
 // function declarations keep the bindings conservatively.
-struct PruneUnusedInitializationBindingsPass
-    : PassWrapper<PruneUnusedInitializationBindingsPass,
-                  OperationPass<sim::SimDesignOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      PruneUnusedInitializationBindingsPass)
+struct TalosSimPruneUnusedInitializationBindingsPass
+    : impl::TalosSimPruneUnusedInitializationBindingsPassBase<
+          TalosSimPruneUnusedInitializationBindingsPass> {
+  using Base::Base;
 
   void runOnOperation() override {
     bool observable = false;
@@ -1044,8 +1045,7 @@ static void buildTalosToSimulationPipelineImpl(
   };
   auto addDesignMaterialization = [&](OpPassManager &designManager) {
     if (vpiMode != "off") {
-      designManager.addPass(
-          std::make_unique<MaterializeVPIClassDispatchPass>());
+      designManager.addPass(createTalosSimMaterializeVPIClassDispatchPass());
       if (instrumentVPIFrames && vpiMode == "full")
         designManager.addPass(createTalosSimInstrumentVPIFramesPass());
     }
@@ -1112,8 +1112,7 @@ static void buildTalosToSimulationPipelineImpl(
   // never become stale.
   designManager.addPass(createTalosSimSymbolDCEPass());
   designManager.addPass(createTalosSimResolveCallerRegionsPass());
-  designManager.addPass(
-      std::make_unique<PruneUnusedInitializationBindingsPass>());
+  designManager.addPass(createTalosSimPruneUnusedInitializationBindingsPass());
   TalosSimSCCPPassOptions firstSCCPOptions;
   firstSCCPOptions.vpi = vpiMode.str();
   designManager.addPass(createTalosSimSCCPPass(std::move(firstSCCPOptions)));

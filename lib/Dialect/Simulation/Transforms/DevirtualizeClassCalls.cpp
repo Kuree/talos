@@ -21,6 +21,7 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMDEVIRTUALIZECLASSCALLSPASS
+#define GEN_PASS_DEF_DEVIRTUALIZEFUNCTIONCALLSPASS
 #include "talos/Dialect/Simulation/Transforms/Passes.h.inc"
 
 namespace {
@@ -454,42 +455,11 @@ LogicalResult createGuardedDirectTaskCall(
 }
 
 class DevirtualizeFunctionCallsPass final
-    : public PassWrapper<DevirtualizeFunctionCallsPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::DevirtualizeFunctionCallsPassBase<
+          DevirtualizeFunctionCallsPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DevirtualizeFunctionCallsPass)
-  DevirtualizeFunctionCallsPass() = default;
-  DevirtualizeFunctionCallsPass(const DevirtualizeFunctionCallsPass &other)
-      : PassWrapper(other) {}
-  StringRef getArgument() const final {
-    return "talos-sim-devirtualize-function-calls";
-  }
+  using Base::Base;
   void runOnOperation() override;
-
-private:
-  Statistic exactCalls{this, "exact-calls",
-                       "virtual calls resolved from exact non-null classes"};
-  Statistic monomorphicCalls{
-      this, "monomorphic-calls",
-      "virtual calls resolved from closed-world monomorphic hierarchies"};
-  Statistic guardedCalls{
-      this, "guarded-calls",
-      "monomorphic calls guarded to preserve null-dispatch failure"};
-  Statistic directCalls{this, "direct-calls",
-                        "managed direct calls normalized to ordinary calls"};
-  Statistic unresolvedCalls{this, "unresolved-calls",
-                            "virtual calls retained conservatively"};
-  Statistic exactTaskCalls{
-      this, "exact-task-calls",
-      "virtual task calls resolved from exact non-null classes"};
-  Statistic monomorphicTaskCalls{
-      this, "monomorphic-task-calls",
-      "virtual task calls resolved from closed-world monomorphic hierarchies"};
-  Statistic guardedTaskCalls{
-      this, "guarded-task-calls",
-      "monomorphic task calls guarded to preserve null-dispatch failure"};
-  Statistic unresolvedTaskCalls{this, "unresolved-task-calls",
-                                "virtual task calls retained conservatively"};
 };
 
 void DevirtualizeFunctionCallsPass::runOnOperation() {
@@ -672,7 +642,7 @@ public:
     getAnalysis<ClassCallTargets>();
     OpPassManager pipeline(sim::SimDesignOp::getOperationName());
     pipeline.nest<sim::SimFuncOp>().addPass(
-        std::make_unique<DevirtualizeFunctionCallsPass>());
+        createDevirtualizeFunctionCallsPass());
     if (failed(runPipeline(pipeline, design)))
       signalPassFailure();
   }

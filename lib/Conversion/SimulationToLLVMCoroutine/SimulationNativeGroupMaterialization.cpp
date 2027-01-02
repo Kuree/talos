@@ -11,6 +11,7 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -50,6 +51,11 @@
 #include <map>
 
 using namespace mlir;
+
+namespace talos {
+#define GEN_PASS_DEF_PROMOTENATIVEGROUPFUNCTIONPASS
+#include "talos/Conversion/Passes.h.inc"
+} // namespace talos
 
 namespace talos::detail {
 namespace {
@@ -1475,18 +1481,10 @@ struct NativeGroupPromotionInputs {
 };
 
 class PromoteNativeGroupFunctionPass final
-    : public PassWrapper<PromoteNativeGroupFunctionPass,
-                         OperationPass<LLVM::LLVMFuncOp>> {
+    : public ::talos::impl::PromoteNativeGroupFunctionPassBase<
+          PromoteNativeGroupFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PromoteNativeGroupFunctionPass)
-  StringRef getArgument() const final {
-    return "promote-native-group-function";
-  }
-  // Promotion acquires and publishes state windows with typed accesses.
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<LLVM::LLVMDialect, schedule::ScheduleDialect,
-                    native::NativeDialect>();
-  }
+  using Base::Base;
   void runOnOperation() override {
     auto function = getOperation();
     auto cached = getCachedParentAnalysis<NativeGroupPromotionInputs>(
@@ -2494,10 +2492,6 @@ materializeNativeEvalGroupBodies(ModuleOp module, AnalysisManager manager) {
   return report;
 }
 
-std::unique_ptr<Pass> createPromoteNativeGroupFunctionPass() {
-  return std::make_unique<PromoteNativeGroupFunctionPass>();
-}
-
 } // namespace talos::detail
 
 namespace talos {
@@ -2519,7 +2513,7 @@ struct MaterializeTalosNativeEvalGroupsPass
     if (!(*report)->diagnostics.empty()) {
       OpPassManager functions(ModuleOp::getOperationName());
       functions.nest<LLVM::LLVMFuncOp>().addPass(
-          detail::createPromoteNativeGroupFunctionPass());
+          createPromoteNativeGroupFunctionPass());
       if (failed(runPipeline(functions, getOperation())))
         return signalPassFailure();
     }

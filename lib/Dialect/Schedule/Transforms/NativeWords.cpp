@@ -25,6 +25,7 @@
 using namespace mlir;
 namespace talos {
 #define GEN_PASS_DEF_OPTIMIZENATIVEWORDSPASS
+#define GEN_PASS_DEF_OPTIMIZENATIVEWORDFUNCTIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 namespace {
 using Kind = analysis::WordLaneKind;
@@ -854,21 +855,21 @@ struct WordDesignState {
 };
 
 class OptimizeNativeWordFunctionPass final
-    : public PassWrapper<OptimizeNativeWordFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::OptimizeNativeWordFunctionPassBase<
+          OptimizeNativeWordFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OptimizeNativeWordFunctionPass)
+  using Base::Base;
+  OptimizeNativeWordFunctionPass() = default;
   explicit OptimizeNativeWordFunctionPass(
       std::shared_ptr<const WordDesignState> state)
       : state(std::move(state)) {}
-  StringRef getArgument() const final {
-    return "schedule-optimize-native-word-function";
-  }
-  StringRef getDescription() const final {
-    return "Prove and coalesce independent lanes in one native eval function";
-  }
   void runOnOperation() override {
     auto function = getOperation();
+    if (!state) {
+      function.emitError(
+          "native word optimization requires parent design state");
+      return signalPassFailure();
+    }
     auto found = state->results.find(function);
     if (found == state->results.end()) {
       markAllAnalysesPreserved();

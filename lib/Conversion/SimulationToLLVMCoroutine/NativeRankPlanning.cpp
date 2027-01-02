@@ -3,11 +3,17 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Runtime/ActivationOrder.h"
 #include <chrono>
+
+namespace talos {
+#define GEN_PASS_DEF_RANKNATIVEPROCESSESPASS
+#include "talos/Conversion/Passes.h.inc"
+} // namespace talos
 
 namespace talos::detail {
 namespace {
@@ -17,26 +23,10 @@ using analysis::NativeRankStrategy;
 // incumbent. Only a strictly better order incurs a second process lowering;
 // the frontend, final LLVM pipeline and code generator are never replayed.
 class RankNativeProcessesPass final
-    : public mlir::PassWrapper<RankNativeProcessesPass,
-                               mlir::OperationPass<mlir::ModuleOp>> {
+    : public ::talos::impl::RankNativeProcessesPassBase<
+          RankNativeProcessesPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RankNativeProcessesPass)
-  RankNativeProcessesPass() = default;
-  RankNativeProcessesPass(const RankNativeProcessesPass &other)
-      : PassWrapper(other) {}
-  RankNativeProcessesPass(NativeRankStrategy policy, bool words,
-                          bool aggregates) {
-    strategy = policy;
-    nativeWords = words;
-    nativeAggregates = aggregates;
-  }
-  llvm::StringRef getArgument() const final {
-    return "schedule-rank-native-processes";
-  }
-  llvm::StringRef getDescription() const final {
-    return "Plan and materialize native processes using the selected rank "
-           "analysis";
-  }
+  using Base::Base;
   void getDependentDialects(mlir::DialectRegistry &registry) const final {
     mlir::OpPassManager pm("builtin.module");
     buildNativeProcesses(pm, nativeWords, nativeAggregates);
@@ -44,13 +34,6 @@ public:
   }
 
 private:
-  Option<NativeRankStrategy> strategy{
-      *this, "native-rank", llvm::cl::desc("Native evaluator rank analysis"),
-      nativeRankStrategyValues(),
-      llvm::cl::init(NativeRankStrategy::Heuristic)};
-  Option<bool> nativeWords{*this, "native-words", llvm::cl::init(true)};
-  Option<bool> nativeAggregates{*this, "native-aggregates",
-                                llvm::cl::init(true)};
   void exchangeModules(mlir::ModuleOp a, mlir::ModuleOp b) {
     getAnalysisManager().clear();
     auto attrs = a->getAttrDictionary();
@@ -145,12 +128,4 @@ private:
   }
 };
 } // namespace
-std::unique_ptr<mlir::Pass>
-createRankNativeProcessesPass(NativeRankStrategy strategy, bool words,
-                              bool aggregates) {
-  return std::make_unique<RankNativeProcessesPass>(strategy, words, aggregates);
-}
-void registerNativeRankPlanningPass() {
-  mlir::PassRegistration<RankNativeProcessesPass>();
-}
 } // namespace talos::detail

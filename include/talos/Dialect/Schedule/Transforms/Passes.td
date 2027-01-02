@@ -619,4 +619,113 @@ def SpecializeNativeEvalPass : Pass<"schedule-specialize-native-eval", "mlir::Mo
   ];
 }
 
+def OptimizeNativeFunctionRegionPass
+    : Pass<"talos-sim-optimize-native-function-region",
+           "talos::sim::SimFuncOp"> {
+  let summary = "Forward generated native-region next state in one function";
+  let description = [{
+    Forwards repeated immediate root-accumulator NBA writes through SSA inside
+    one generated native-region `simulation.func` using the enclosing design's
+    cached NBA merge-safety analysis.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+  let statistics = [
+    Statistic<"optimizedRegions", "optimized-regions",
+              "Generated native region bodies optimized">,
+    Statistic<"coalescedRoots", "coalesced-nba-roots",
+              "Native region roots forwarded to one boundary NBA stage">,
+    Statistic<"eliminatedStages", "eliminated-nba-stages",
+              "Static native root-accumulator stage sites eliminated">
+  ];
+}
+
+def DestructureEvalFieldsPass
+    : Pass<"schedule-destructure-eval-fields", "talos::sim::SimFuncOp"> {
+  let summary = "Destructure closed local aggregate slots accessed by static fields";
+  let description = [{
+    Splits local `simulation.ref.alloc` aggregate slots whose uses are limited
+    to static subelement views and safe loads or stores so whole-slot SSA
+    promotion can eliminate them.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
+def PromoteEvalFunctionPass
+    : Pass<"schedule-promote-eval-function", "talos::sim::SimFuncOp"> {
+  let summary = "Run local storage promotion on one borrowed evaluator body";
+  let description = [{
+    Runs the nested storage-promotion pipeline on one borrowed evaluator
+    `simulation.func` and records before/after allocation counts for its parent
+    `schedule-promote-eval-storage` pass.
+  }];
+}
+
+def VersionKnownActivationsFunctionPass
+    : Pass<"schedule-version-known-activations-function",
+           "talos::sim::SimFuncOp"> {
+  let summary = "Version one activation function for two-state steady state";
+  let description = [{
+    Generates entry-guarded or segmented two-state fast paths for one
+    nonsuspending `simulation.func` using design facts prepared by
+    `schedule-version-known-activations`.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
+def ForwardActivationStateFunctionPass
+    : Pass<"talos-sim-forward-activation-state-function",
+           "talos::sim::SimFuncOp"> {
+  let summary = "Forward written or read activation state in one function";
+  let description = [{
+    Substitutes redundant state reads with dominating SSA values inside one
+    `simulation.func` using design facts prepared by
+    `talos-sim-forward-activation-state`.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::arith::ArithDialect"
+  ];
+}
+
+def OptimizeNativeWordFunctionPass
+    : Pass<"schedule-optimize-native-word-function", "talos::sim::SimFuncOp"> {
+  let summary = "Prove and coalesce independent lanes in one native eval function";
+  let description = [{
+    Analyzes bounded loops in one `simulation.func` and coalesces independent
+    word lanes into `schedule.word.region` operations using design facts
+    prepared by `schedule-optimize-native-words`.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
+def VersionKnownRegionsFunctionPass
+    : Pass<"schedule-version-known-regions-function", "talos::sim::SimFuncOp"> {
+  let summary = "Version loops and straight-line regions in one function";
+  let description = [{
+    Creates two-state region copies inside one `simulation.func` using state
+    domain facts prepared by `schedule-version-known-regions`.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
 #endif

@@ -3,6 +3,8 @@
 #ifndef TALOS_CONVERSION_PASSES_H
 #define TALOS_CONVERSION_PASSES_H
 
+#include "talos/Analysis/NativeEvalRankAnalysis.h"
+
 #include "mlir/Pass/Pass.h"
 
 namespace talos {

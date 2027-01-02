@@ -637,7 +637,6 @@ mlir::LogicalResult materializeNativeEvalTransactions(mlir::ModuleOp module);
 void elideQuietOwnerPolls(mlir::ModuleOp module);
 void lowerNativePrioritySignalPolls(mlir::ModuleOp module);
 void reuseQuietNBACuts(mlir::ModuleOp module);
-std::unique_ptr<mlir::Pass> createPromoteNativeGroupFunctionPass();
 
 mlir::FailureOr<llvm::SmallVector<std::string>> materializeNativeRankedGroups(
     mlir::ModuleOp module, const NativeEvalCoordinatorPlan &plan,

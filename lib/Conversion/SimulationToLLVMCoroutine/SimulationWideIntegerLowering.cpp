@@ -22,6 +22,11 @@
 
 using namespace mlir;
 
+namespace talos {
+#define GEN_PASS_DEF_NATIVEFUNCTIONFINALIZATIONPASS
+#include "talos/Conversion/Passes.h.inc"
+} // namespace talos
+
 namespace talos::detail {
 namespace {
 
@@ -469,16 +474,9 @@ static bool shareScopedTemporaries(LLVM::LLVMFuncOp function) {
 }
 
 struct NativeFunctionFinalizationPass
-    : PassWrapper<NativeFunctionFinalizationPass,
-                  OperationPass<LLVM::LLVMFuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NativeFunctionFinalizationPass)
-
-  StringRef getArgument() const final {
-    return "talos-native-finalize-function";
-  }
-  StringRef getDescription() const final {
-    return "Legalize wide bitwise planes and finalize native function policy";
-  }
+    : ::talos::impl::NativeFunctionFinalizationPassBase<
+          NativeFunctionFinalizationPass> {
+  using Base::Base;
 
   void runOnOperation() override {
     auto function = getOperation();
@@ -608,10 +606,6 @@ struct NativeFunctionFinalizationPass
 LogicalResult prepareNativeFunctionFinalizationInputs(ModuleOp module,
                                                       AnalysisManager manager) {
   return success(manager.getAnalysis<NativeFunctionFinalizationInputs>().valid);
-}
-
-std::unique_ptr<Pass> createNativeFunctionFinalizationPass() {
-  return std::make_unique<NativeFunctionFinalizationPass>();
 }
 
 } // namespace talos::detail

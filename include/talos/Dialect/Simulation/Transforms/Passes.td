@@ -742,4 +742,51 @@ def TalosSimInlinePass
   ];
 }
 
+def DevirtualizeFunctionCallsPass
+    : Pass<"talos-sim-devirtualize-function-calls", "talos::sim::SimFuncOp"> {
+  let summary = "Devirtualize class calls in one simulation function";
+  let description = [{
+    Rewrites virtual and managed direct calls inside one `simulation.func`
+    using the parent design's cached class dispatch targets.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+  let statistics = [
+    Statistic<"exactCalls", "exact-calls",
+              "Virtual calls resolved from exact non-null classes">,
+    Statistic<"monomorphicCalls", "monomorphic-calls",
+              "Virtual calls resolved from closed-world monomorphic hierarchies">,
+    Statistic<"guardedCalls", "guarded-calls",
+              "Monomorphic calls guarded to preserve null-dispatch failure">,
+    Statistic<"directCalls", "direct-calls",
+              "Managed direct calls normalized to ordinary calls">,
+    Statistic<"unresolvedCalls", "unresolved-calls",
+              "Virtual calls retained conservatively">,
+    Statistic<"exactTaskCalls", "exact-task-calls",
+              "Virtual task calls resolved from exact non-null classes">,
+    Statistic<"monomorphicTaskCalls", "monomorphic-task-calls",
+              "Virtual task calls resolved from closed-world monomorphic hierarchies">,
+    Statistic<"guardedTaskCalls", "guarded-task-calls",
+              "Monomorphic task calls guarded to preserve null-dispatch failure">,
+    Statistic<"unresolvedTaskCalls", "unresolved-task-calls",
+              "Virtual task calls retained conservatively">
+  ];
+}
+
+def PropagateInitializedStorageFunctionPass
+    : Pass<"talos-sim-propagate-initialized-storage-function",
+           "talos::sim::SimFuncOp"> {
+  let summary = "Replace proven constant-initialized storage loads in one function";
+  let description = [{
+    Rewrites `simulation.ref.load` operations in one `simulation.func` using
+    the enclosing design's cached initialized-storage replacement map.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::arith::ArithDialect"
+  ];
+}
+
 #endif

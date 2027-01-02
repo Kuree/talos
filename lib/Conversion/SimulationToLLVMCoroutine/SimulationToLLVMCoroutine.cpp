@@ -6002,9 +6002,9 @@ public:
     // publication consumes.
     OpPassManager publications(ModuleOp::getOperationName());
     publications.nest<LLVM::LLVMFuncOp>().addPass(
-        detail::createPublishNativeUnknownSummaryPass());
+        createPublishNativeUnknownSummaryPass());
     publications.nest<LLVM::LLVMFuncOp>().addPass(
-        detail::createPublishNativeFunctionProofsPass());
+        createPublishNativeFunctionProofsPass());
     if (failed(runPipeline(publications, module)) ||
         failed(detail::materializeNativePromotionWindows(module))) {
       signalPassFailure();
@@ -6035,7 +6035,7 @@ public:
     if (!(*groupPromotions)->diagnostics.empty()) {
       OpPassManager promotion(ModuleOp::getOperationName());
       promotion.nest<LLVM::LLVMFuncOp>().addPass(
-          detail::createPromoteNativeGroupFunctionPass());
+          createPromoteNativeGroupFunctionPass());
       if (failed(runPipeline(promotion, module)))
         return signalPassFailure();
     }
@@ -6104,8 +6104,8 @@ public:
         createLowerNativeStateAccessPass(LowerNativeStateAccessPassOptions{
             native::has<native::TwoState>(module)}));
     if (*partitionInventory)
-      functions.addPass(detail::createInventoryNativeFunctionSymbolsPass());
-    functions.addPass(detail::createNativeFunctionFinalizationPass());
+      functions.addPass(createInventoryNativeFunctionSymbolsPass());
+    functions.addPass(createNativeFunctionFinalizationPass());
     // Compact generated addresses, masks and repeated loads before LLVM IR
     // export. Scheduling, continuation frames and size-based inlining policy
     // must be finalized first: moving constants across a suspension earlier
@@ -6248,6 +6248,9 @@ namespace talos {
 #define GEN_PASS_DEF_PREPARENATIVEMANAGEDROOTSPASS
 #define GEN_PASS_DEF_PREPARENATIVEFRAGMENTSPASS
 #define GEN_PASS_DEF_MATERIALIZENATIVEPROCESSESPASS
+#define GEN_PASS_DEF_THREADNATIVEPROCESSCFGPASS
+#define GEN_PASS_DEF_PREPARENATIVEFUNCTIONFRAMEPASS
+#define GEN_PASS_DEF_PUBLISHNATIVEFUNCTIONFRAMEPASS
 #include "talos/Conversion/Passes.h.inc"
 namespace {
 class PrepareNativeScheduleInputsPass final
@@ -6281,11 +6284,9 @@ class PrepareNativeScheduleInputsPass final
 // This worker is an ordinary function pass. MLIR controls scheduling and
 // cloning, including --mlir-disable-threading and pass instrumentation.
 class ThreadNativeProcessCFGPass final
-    : public PassWrapper<ThreadNativeProcessCFGPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::ThreadNativeProcessCFGPassBase<ThreadNativeProcessCFGPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ThreadNativeProcessCFGPass)
-  StringRef getArgument() const final { return "thread-native-process-cfg"; }
+  using Base::Base;
   void runOnOperation() override {
     auto suspensions = getOperation().walk([](Operation *operation) {
       return sim::isSuspensionOp(operation) ? WalkResult::interrupt()
@@ -6301,13 +6302,10 @@ public:
 };
 
 class PrepareNativeFunctionFramePass final
-    : public PassWrapper<PrepareNativeFunctionFramePass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::PrepareNativeFunctionFramePassBase<
+          PrepareNativeFunctionFramePass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareNativeFunctionFramePass)
-  StringRef getArgument() const final {
-    return "prepare-native-function-frame";
-  }
+  using Base::Base;
   void runOnOperation() override {
     auto &prepared = getAnalysis<detail::PreparedNativeProcessFrame>();
     if (!prepared.valid)
@@ -6332,13 +6330,10 @@ public:
 };
 
 class PublishNativeFunctionFramePass final
-    : public PassWrapper<PublishNativeFunctionFramePass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::PublishNativeFunctionFramePassBase<
+          PublishNativeFunctionFramePass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PublishNativeFunctionFramePass)
-  StringRef getArgument() const final {
-    return "publish-native-function-frame";
-  }
+  using Base::Base;
   void runOnOperation() override {
     auto prepared = getCachedAnalysis<detail::PreparedNativeProcessFrame>();
     auto cached = getCachedParentAnalysis<detail::NativePipelineAnalysis>(
@@ -6366,9 +6361,9 @@ public:
 
 void addNativeFunctionFramePasses(OpPassManager &functions) {
   functions.addPass(createTalosSimInstrumentReferenceLifetimesPass());
-  functions.addPass(std::make_unique<ThreadNativeProcessCFGPass>());
-  functions.addPass(std::make_unique<PrepareNativeFunctionFramePass>());
-  functions.addPass(std::make_unique<PublishNativeFunctionFramePass>());
+  functions.addPass(createThreadNativeProcessCFGPass());
+  functions.addPass(createPrepareNativeFunctionFramePass());
+  functions.addPass(createPublishNativeFunctionFramePass());
 }
 
 class PrepareNativeProcessFramesPass final

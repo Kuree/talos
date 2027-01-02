@@ -43,6 +43,7 @@
 
 namespace talos {
 #define GEN_PASS_DEF_TALOSSIMFORWARDACTIVATIONSTATEPASS
+#define GEN_PASS_DEF_FORWARDACTIVATIONSTATEFUNCTIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 } // namespace talos
 
@@ -634,21 +635,23 @@ FunctionResult forwardFunction(sim::SimFuncOp function,
 }
 
 class ForwardActivationStateFunctionPass final
-    : public PassWrapper<ForwardActivationStateFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::ForwardActivationStateFunctionPassBase<
+          ForwardActivationStateFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      ForwardActivationStateFunctionPass)
+  using Base::Base;
+  ForwardActivationStateFunctionPass() = default;
   ForwardActivationStateFunctionPass(
       std::shared_ptr<const StateForwardingFacts> facts,
       std::shared_ptr<std::atomic<uint64_t>> reads,
       std::shared_ptr<std::atomic<uint64_t>> extracts)
       : facts(std::move(facts)), reads(std::move(reads)),
         extracts(std::move(extracts)) {}
-  StringRef getArgument() const final {
-    return "talos-sim-forward-activation-state-function";
-  }
   void runOnOperation() override {
+    if (!facts || !reads || !extracts) {
+      getOperation().emitError(
+          "activation state forwarding requires parent design facts");
+      return signalPassFailure();
+    }
     FunctionResult result = forwardFunction(getOperation(), *facts);
     *reads += result.reads;
     *extracts += result.extracts;

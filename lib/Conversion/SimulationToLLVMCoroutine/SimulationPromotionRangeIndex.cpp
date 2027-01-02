@@ -6,6 +6,7 @@
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Runtime/PromotionRangeIndex.h"
@@ -22,6 +23,7 @@ using namespace mlir;
 
 namespace talos {
 #define GEN_PASS_DEF_MATERIALIZENATIVEPROMOTIONRANGEINDEXPASS
+#define GEN_PASS_DEF_PUBLISHNATIVEFUNCTIONPROOFSPASS
 #include "talos/Conversion/Passes.h.inc"
 } // namespace talos
 
@@ -794,17 +796,10 @@ struct NativeFunctionProofPublications {
 };
 
 class PublishNativeFunctionProofsPass final
-    : public PassWrapper<PublishNativeFunctionProofsPass,
-                         OperationPass<LLVM::LLVMFuncOp>> {
+    : public ::talos::impl::PublishNativeFunctionProofsPassBase<
+          PublishNativeFunctionProofsPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PublishNativeFunctionProofsPass)
-  StringRef getArgument() const final {
-    return "publish-native-function-proofs";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<LLVM::LLVMDialect, schedule::ScheduleDialect,
-                    native::NativeDialect>();
-  }
+  using Base::Base;
   void runOnOperation() override {
     if (getOperation().isExternal()) {
       markAllAnalysesPreserved();
@@ -1426,10 +1421,6 @@ LogicalResult prepareNativeProofPublicationInputs(ModuleOp module,
         LLVM::LLVMVoidType::get(module.getContext()), {i64, i64});
   }
   return materializeNativePromotionWrites(module);
-}
-
-std::unique_ptr<Pass> createPublishNativeFunctionProofsPass() {
-  return std::make_unique<PublishNativeFunctionProofsPass>();
 }
 
 } // namespace talos::detail

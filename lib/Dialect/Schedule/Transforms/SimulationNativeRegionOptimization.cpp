@@ -25,33 +25,17 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMOPTIMIZENATIVEREGIONSPASS
+#define GEN_PASS_DEF_OPTIMIZENATIVEFUNCTIONREGIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 
 namespace {
 
 class OptimizeNativeFunctionRegionPass final
-    : public PassWrapper<OptimizeNativeFunctionRegionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::OptimizeNativeFunctionRegionPassBase<
+          OptimizeNativeFunctionRegionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OptimizeNativeFunctionRegionPass)
-  OptimizeNativeFunctionRegionPass() = default;
-  OptimizeNativeFunctionRegionPass(
-      const OptimizeNativeFunctionRegionPass &other)
-      : PassWrapper(other) {}
-  StringRef getArgument() const final {
-    return "talos-sim-optimize-native-function-region";
-  }
+  using Base::Base;
   void runOnOperation() override;
-
-private:
-  Statistic optimizedRegions{this, "optimized-regions",
-                             "generated native region bodies optimized"};
-  Statistic coalescedRoots{
-      this, "coalesced-nba-roots",
-      "native region roots forwarded to one boundary NBA stage"};
-  Statistic eliminatedStages{
-      this, "eliminated-nba-stages",
-      "static native root-accumulator stage sites eliminated"};
 };
 
 struct RegionRoot {
@@ -496,7 +480,7 @@ public:
     getAnalysis<analysis::NBAMergeSafety>();
     OpPassManager pipeline(sim::SimDesignOp::getOperationName());
     pipeline.nest<sim::SimFuncOp>().addPass(
-        std::make_unique<OptimizeNativeFunctionRegionPass>());
+        createOptimizeNativeFunctionRegionPass());
     if (failed(runPipeline(pipeline, design)))
       signalPassFailure();
   }

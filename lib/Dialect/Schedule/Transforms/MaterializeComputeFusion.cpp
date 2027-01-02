@@ -70,6 +70,8 @@ namespace talos {
 #define GEN_PASS_DEF_TALOSSIMMATERIALIZECOMPUTEFUSIONPASS
 #define GEN_PASS_DEF_LOCALIZEPRIVATEEVALSTORAGEPASS
 #define GEN_PASS_DEF_PROMOTEEVALSTORAGEPASS
+#define GEN_PASS_DEF_DESTRUCTUREEVALFIELDSPASS
+#define GEN_PASS_DEF_PROMOTEEVALFUNCTIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 
 namespace {
@@ -2359,10 +2361,9 @@ class LocalizePrivateEvalStoragePass final
 /// aggregate accesses should first use whole-value mem2reg; mixed accesses keep
 /// their native storage instead of reconstructing an aggregate from field phis.
 class DestructureEvalFieldsPass final
-    : public PassWrapper<DestructureEvalFieldsPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::DestructureEvalFieldsPassBase<DestructureEvalFieldsPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DestructureEvalFieldsPass)
+  using Base::Base;
 
   void runOnOperation() final {
     auto function = getOperation();
@@ -2467,21 +2468,25 @@ public:
 /// nested pipeline so MLIR promotes independent bodies concurrently; other
 /// functions are left untouched.
 class PromoteEvalFunctionPass final
-    : public PassWrapper<PromoteEvalFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::PromoteEvalFunctionPassBase<PromoteEvalFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PromoteEvalFunctionPass)
+  using Base::Base;
   struct Counters {
     std::atomic<uint64_t> before{0}, after{0};
   };
+  PromoteEvalFunctionPass() = default;
   PromoteEvalFunctionPass(const OpPassManager &promotion, Counters &counters)
-      : promotion(promotion), counters(counters) {}
+      : promotion(promotion), counters(&counters) {}
   PromoteEvalFunctionPass(const PromoteEvalFunctionPass &other)
-      : PassWrapper(other), promotion(other.promotion),
-        counters(other.counters) {}
+      : Base(other), promotion(other.promotion), counters(other.counters) {}
 
   void runOnOperation() final {
     sim::SimFuncOp function = getOperation();
+    if (!counters) {
+      function.emitError(
+          "evaluator function promotion requires parent pass state");
+      return signalPassFailure();
+    }
     uint64_t slots = 0;
     if (schedule::has<schedule::Field::EvalBorrowedCaptures>(function))
       function.walk([&](sim::SimRefAllocOp) { ++slots; });
@@ -2495,13 +2500,13 @@ public:
     function.walk([&](sim::SimRefAllocOp) { ++after; });
     function.removeEffectSummaryAttr();
     function.removeFragmentAbiAttr();
-    counters.before += slots;
-    counters.after += after;
+    counters->before += slots;
+    counters->after += after;
   }
 
 private:
-  OpPassManager promotion;
-  Counters &counters;
+  OpPassManager promotion{sim::SimFuncOp::getOperationName()};
+  Counters *counters = nullptr;
 };
 
 class PromoteEvalStoragePass final
@@ -2529,7 +2534,7 @@ public:
     // copies can already be SSA; decomposing them first creates field phis and
     // reconstructs values that were available as one reaching definition.
     pipeline.addPass(createMem2Reg());
-    pipeline.addPass(std::make_unique<DestructureEvalFieldsPass>());
+    pipeline.addPass(createDestructureEvalFieldsPass());
     pipeline.addPass(createMem2Reg());
     pipeline.addPass(createTalosCanonicalizePass(bottomUp));
     pipeline.addPass(createCSEPass());

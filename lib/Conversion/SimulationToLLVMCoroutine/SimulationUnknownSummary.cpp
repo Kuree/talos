@@ -15,6 +15,9 @@
 
 #include "NativeStateAccess.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Conversion/Passes.h"
+#include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -26,6 +29,11 @@
 #include <map>
 
 using namespace mlir;
+
+namespace talos {
+#define GEN_PASS_DEF_PUBLISHNATIVEUNKNOWNSUMMARYPASS
+#include "talos/Conversion/Passes.h.inc"
+} // namespace talos
 
 namespace talos::detail {
 namespace {
@@ -127,17 +135,10 @@ struct PlaneWrite {
 };
 
 class PublishNativeUnknownSummaryPass final
-    : public PassWrapper<PublishNativeUnknownSummaryPass,
-                         OperationPass<LLVM::LLVMFuncOp>> {
+    : public ::talos::impl::PublishNativeUnknownSummaryPassBase<
+          PublishNativeUnknownSummaryPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PublishNativeUnknownSummaryPass)
-  StringRef getArgument() const final {
-    return "publish-native-unknown-summary";
-  }
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<LLVM::LLVMDialect, schedule::ScheduleDialect,
-                    native::NativeDialect>();
-  }
+  using Base::Base;
 
   void runOnOperation() override {
     LLVM::LLVMFuncOp function = getOperation();
@@ -559,10 +560,6 @@ private:
 LogicalResult prepareNativeUnknownSummaryPublication(ModuleOp module,
                                                      AnalysisManager manager) {
   return success(manager.getAnalysis<UnknownSummaryWriteInputs>().valid);
-}
-
-std::unique_ptr<Pass> createPublishNativeUnknownSummaryPass() {
-  return std::make_unique<PublishNativeUnknownSummaryPass>();
 }
 
 } // namespace talos::detail

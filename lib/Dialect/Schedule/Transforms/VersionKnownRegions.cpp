@@ -38,6 +38,7 @@
 using namespace mlir;
 namespace talos {
 #define GEN_PASS_DEF_VERSIONKNOWNREGIONSPASS
+#define GEN_PASS_DEF_VERSIONKNOWNREGIONSFUNCTIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 
 namespace {
@@ -489,21 +490,24 @@ private:
 ///
 /// Versions one function. Each worker reads and rewrites only its own body.
 class VersionKnownRegionsFunctionPass final
-    : public PassWrapper<VersionKnownRegionsFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::VersionKnownRegionsFunctionPassBase<
+          VersionKnownRegionsFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(VersionKnownRegionsFunctionPass)
+  using Base::Base;
+  VersionKnownRegionsFunctionPass() = default;
   VersionKnownRegionsFunctionPass(
       std::shared_ptr<const StateDomainAnalysis> facts, bool diagnostics,
       std::shared_ptr<const FrozenRewritePatternSet> valuePatterns)
       : facts(std::move(facts)), diagnostics(diagnostics),
         valuePatterns(std::move(valuePatterns)) {}
-  StringRef getArgument() const final {
-    return "schedule-version-known-regions-function";
-  }
 
   void runOnOperation() override {
     sim::SimFuncOp function = getOperation();
+    if (!facts || !valuePatterns) {
+      function.emitError(
+          "known region versioning requires parent state domain facts");
+      return signalPassFailure();
+    }
     // Repeating work runs in function bodies: eval bodies, fused kernels and
     // helpers. A process body without suspension runs once, and keeps the
     // block structure its frame and fragments describe. Path predicates run
@@ -604,7 +608,7 @@ public:
 
 private:
   std::shared_ptr<const StateDomainAnalysis> facts;
-  bool diagnostics;
+  bool diagnostics = false;
   std::shared_ptr<const FrozenRewritePatternSet> valuePatterns;
 };
 

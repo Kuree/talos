@@ -25,6 +25,7 @@ using namespace mlir;
 namespace talos {
 
 #define GEN_PASS_DEF_TALOSSIMPROPAGATEINITIALIZEDSTORAGEPASS
+#define GEN_PASS_DEF_PROPAGATEINITIALIZEDSTORAGEFUNCTIONPASS
 #include "talos/Dialect/Simulation/Transforms/Passes.h.inc"
 
 namespace {
@@ -55,14 +56,10 @@ struct InitializedStorageReplacements {
 };
 
 class PropagateInitializedStorageFunctionPass final
-    : public PassWrapper<PropagateInitializedStorageFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::PropagateInitializedStorageFunctionPassBase<
+          PropagateInitializedStorageFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      PropagateInitializedStorageFunctionPass)
-  StringRef getArgument() const final {
-    return "talos-sim-propagate-initialized-storage-function";
-  }
+  using Base::Base;
   void runOnOperation() override {
     auto function = getOperation();
     auto cached = getCachedParentAnalysis<InitializedStorageReplacements>(
@@ -431,7 +428,7 @@ private:
     if (!replacements.functions.empty()) {
       OpPassManager pipeline(sim::SimDesignOp::getOperationName());
       pipeline.nest<sim::SimFuncOp>().addPass(
-          std::make_unique<PropagateInitializedStorageFunctionPass>());
+          createPropagateInitializedStorageFunctionPass());
       if (failed(runPipeline(pipeline, design)))
         signalPassFailure();
     }

@@ -48,6 +48,7 @@
 using namespace mlir;
 namespace talos {
 #define GEN_PASS_DEF_VERSIONKNOWNACTIVATIONSPASS
+#define GEN_PASS_DEF_VERSIONKNOWNACTIVATIONSFUNCTIONPASS
 #include "talos/Dialect/Schedule/Transforms/Passes.h.inc"
 
 namespace {
@@ -1115,11 +1116,11 @@ private:
 
 /// Versions one function. Each worker reads and rewrites only its own body.
 class VersionKnownActivationsFunctionPass final
-    : public PassWrapper<VersionKnownActivationsFunctionPass,
-                         OperationPass<sim::SimFuncOp>> {
+    : public impl::VersionKnownActivationsFunctionPassBase<
+          VersionKnownActivationsFunctionPass> {
 public:
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(
-      VersionKnownActivationsFunctionPass)
+  using Base::Base;
+  VersionKnownActivationsFunctionPass() = default;
   VersionKnownActivationsFunctionPass(
       std::shared_ptr<const DesignInputs> inputs, uint64_t minimumBenefit,
       uint64_t segmentSize, bool variants, bool checkedReads, bool diagnostics,
@@ -1128,12 +1129,14 @@ public:
         segmentSize(segmentSize), variants(variants),
         checkedReads(checkedReads), diagnostics(diagnostics),
         valuePatterns(std::move(valuePatterns)) {}
-  StringRef getArgument() const final {
-    return "schedule-version-known-activations-function";
-  }
 
   void runOnOperation() override {
     sim::SimFuncOp function = getOperation();
+    if (!inputs || !valuePatterns) {
+      function.emitError(
+          "known activation versioning requires parent design facts");
+      return signalPassFailure();
+    }
     // Repeating nonsuspending bodies only, as for region versioning. A source
     // with a two-state variant runs only while its inputs hold X/Z, and a
     // path predicate only classifies an activation. A large clocked kernel
@@ -1326,11 +1329,11 @@ public:
 
 private:
   std::shared_ptr<const DesignInputs> inputs;
-  uint64_t minimumBenefit;
-  uint64_t segmentSize;
-  bool variants;
-  bool checkedReads;
-  bool diagnostics;
+  uint64_t minimumBenefit = 0;
+  uint64_t segmentSize = 0;
+  bool variants = false;
+  bool checkedReads = false;
+  bool diagnostics = false;
   std::shared_ptr<const FrozenRewritePatternSet> valuePatterns;
 };
 
