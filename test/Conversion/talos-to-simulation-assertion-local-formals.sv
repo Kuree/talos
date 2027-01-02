@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -DWRITES_INPUT -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=WRITES-INPUT
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -DWRITES_INPUT -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=WRITES-INPUT
 
 module top;
   bit clk, one = 1;

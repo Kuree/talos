@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/missing-simstate.upf -emit-slang %t/design.sv -o %t.missing.mlir 2>&1 | FileCheck %s --check-prefix=SIMSTATE
-// RUN: not talos --upf %t/missing-power.upf -emit-slang %t/design.sv -o %t.power.mlir 2>&1 | FileCheck %s --check-prefix=POWER
-// RUN: not talos --upf %t/late-binding.upf -emit-slang %t/design.sv -o %t.binding.mlir 2>&1 | FileCheck %s --check-prefix=BINDING
+// RUN: not talos --upf %t/missing-simstate.upf -emit-talos %t/design.sv -o %t.missing.mlir 2>&1 | FileCheck %s --check-prefix=SIMSTATE
+// RUN: not talos --upf %t/missing-power.upf -emit-talos %t/design.sv -o %t.power.mlir 2>&1 | FileCheck %s --check-prefix=POWER
+// RUN: not talos --upf %t/late-binding.upf -emit-talos %t/design.sv -o %t.binding.mlir 2>&1 | FileCheck %s --check-prefix=BINDING
 // IEEE 1801-2018 6.5.3/6.5.6a: delayed errors retain the predicate's Tcl
 // library location. 5.10/6.5.2: later supply bindings cannot hide contradictory
 // state constraints that become equivalent only after topology resolution.

@@ -26,14 +26,14 @@ add_mlir_library(TalosFrontend
   TalosSimulationDialectIncGen
   TalosSimulationEnumsIncGen
   TalosSimulationTypesIncGen
-  SlangEnumsIncGen
-  SlangOpsIncGen
+  TalosEnumsIncGen
+  TalosASTOpsIncGen
   TalosVPIObjectModelIncGen
   check-slang-ast-inventory
 
   LINK_LIBS PUBLIC
   TalosSDFIR
-  TalosSlangIR
+  TalosIR
   TalosSourceTokens
   MLIRIR
   MLIRSupport

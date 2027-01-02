@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 closed-executable=true' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 closed-executable=true' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 4.9.4, 13.3.2, 13.5: a static output formal persists
 // between calls. The first return copies its initial X; the NBA updates the

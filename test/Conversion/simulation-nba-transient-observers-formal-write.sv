@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='stop-after=graph' | talos-opt --pass-pipeline='builtin.module(simulation.design(talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=RESOLVED
-// RUN: talos -emit-slang -DCLOBBER %s | talos-opt --test-talos-native-backend='stop-after=graph' | talos-opt --pass-pipeline='builtin.module(simulation.design(talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=CLOBBERED
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='stop-after=graph' | talos-opt --pass-pipeline='builtin.module(simulation.design(talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=RESOLVED
+// RUN: talos -emit-talos -DCLOBBER %s | talos-opt --test-talos-native-backend='stop-after=graph' | talos-opt --pass-pipeline='builtin.module(simulation.design(talos-sim-materialize-compute-fusion))' | FileCheck %s --check-prefix=CLOBBERED
 
 // IEEE 1800-2023 13.5 writes an `output` actual when the task returns. The
 // actual reaches the task as a reference, so only the task's formal-target

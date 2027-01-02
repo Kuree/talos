@@ -1,6 +1,6 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: %talos --top=top --upf %t/options.upf -emit-slang %t/design.sv -o %t/options.mlir | FileCheck %s --check-prefix=OPTIONS
+# RUN: %talos --top=top --upf %t/options.upf -emit-talos %t/design.sv -o %t/options.mlir | FileCheck %s --check-prefix=OPTIONS
 # RUN: not %talos --top=top --upf %t/tie.upf -emit-sim %t/design.sv -o %t/tie.mlir 2>&1 | FileCheck %s --check-prefix=TIE
 
 # IEEE 1801-2018 6.45 prohibits control, location, and supply options with

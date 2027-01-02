@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s 2>/dev/null | FileCheck %s
+// RUN: talos -emit-talos %s 2>/dev/null | FileCheck %s
 
 // IEEE 1800-2023 16.13.3: parentheses end the scope of a clock in an antecedent.
 module top; logic a, b, v;

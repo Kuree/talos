@@ -1,6 +1,6 @@
 // RUN: %split-file %s %t
-// RUN: cd %S/Inputs && talos -emit-slang %t/initializer.sv -o - | FileCheck %s --check-prefix=APPLIED
-// RUN: talos -emit-slang %t/written.sv -o - | FileCheck %s --check-prefix=WRITTEN
+// RUN: cd %S/Inputs && talos -emit-talos %t/initializer.sv -o - | FileCheck %s --check-prefix=APPLIED
+// RUN: talos -emit-talos %t/written.sv -o - | FileCheck %s --check-prefix=WRITTEN
 // RUN: talos -emit-sim %t/written.sv -o - | FileCheck %s --check-prefix=TARGET
 
 // IEEE 1800-2023 32.9 accepts a string or

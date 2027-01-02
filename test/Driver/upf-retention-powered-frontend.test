@@ -1,10 +1,10 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/base.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.base.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/base.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.base.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.base.mlir | talos-opt | FileCheck %s --check-prefix=BASE --implicit-check-not=useRetentionAsPrimary
-// RUN: talos --upf %t/base.upf --upf %t/update.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.update.mlir
+// RUN: talos --upf %t/base.upf --upf %t/update.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.update.mlir
 // RUN: talos-opt %t.update.mlir | talos-opt | FileCheck %s --check-prefix=UPDATED
-// RUN: not talos --upf %t/incomplete.upf -emit-slang %t/design.sv -o %t.bad.mlir 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
+// RUN: not talos --upf %t/incomplete.upf -emit-talos %t/design.sv -o %t.bad.mlir 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
 // IEEE 1801-2018 6.50/8.3.2: the output-driver choice is an additive bare
 // flag. A caught failed update must not commit it. Omitted/default-false
 // metadata remains compatible, and late/idempotent updates preserve True.

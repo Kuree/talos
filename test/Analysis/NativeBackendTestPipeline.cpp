@@ -1,7 +1,7 @@
-//===- NativeBackendTestPipeline.cpp - Slang input to native LLVM ---------===//
+//===- NativeBackendTestPipeline.cpp - Talos AST input to native LLVM -----===//
 //
 // Tests of native scheduling and code generation take SystemVerilog input
-// through `talos -emit-slang` and continue here, so their checked-in input
+// through `talos -emit-talos` and continue here, so their checked-in input
 // stays the small source design rather than its lowered simulation IR. The
 // pipeline sets the module attributes the native driver sets around lowering
 // (scheduler, target layout, optimization level, closed executable) and runs
@@ -209,7 +209,7 @@ void buildNativeBackendTestPipeline(
         " early-symbol-dce=true" + handoffs + "}";
   }
   std::string pipeline =
-      "convert-slang-to-talos,"
+      "finalize-talos-ast,"
       "test-talos-set-module-attributes{attrs=\"{" +
       loweringAttributes +
       ", llvm.data_layout = \\\"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\\\", "

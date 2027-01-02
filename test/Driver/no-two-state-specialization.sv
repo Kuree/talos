@@ -4,11 +4,11 @@
 // RUN: %t.four | FileCheck %s
 // RUN: talos --no-two-state-specialization --execution-tier=bytecode -O3 %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
-// RUN: talos --no-two-state-specialization -emit-slang %s | FileCheck %s --check-prefix=FLAG
+// RUN: talos --no-two-state-specialization -emit-talos %s | FileCheck %s --check-prefix=FLAG
 // RUN: talos --no-two-state-specialization -O3 -emit-llvm %s | FileCheck %s --check-prefix=LLVM --implicit-check-not='__talos_two_state' --implicit-check-not='__talos_known' --implicit-check-not='__talos_eval_kernel_promotion_scan'
 
 // FLAG: native.disable_two_state_specialization
-// FLAG: !slang.integral<1, false, true,
+// FLAG: !talos.integral<1, false, true,
 // LLVM: define
 // CHECK: four-state semantics passed
 module top;

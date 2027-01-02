@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s
 
 // The runtime compares the bits that its live subscriptions watch with the
 // bits that compiled code writes, because an event control is sensitive only

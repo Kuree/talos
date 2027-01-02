@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // RUN: talos-opt %t.mlir | talos-opt -o /dev/null
 // Macro assignment affects the next query. Earlier expansions remain values;
 // HighConn pins remain visible at a leaf, and traversal is explicitly opt-in.

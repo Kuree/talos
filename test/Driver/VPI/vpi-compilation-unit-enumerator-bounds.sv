@@ -1,6 +1,6 @@
 // RUN: talos --std=1800-2023 --top=top --vpi=read -O0 -emit-sim %S/Inputs/vpi-unit-enumerator-other.sv %s -o %t.read.mlir
 // RUN: env TALOS_TEST_INPUT=%t.read.mlir %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.CompilationUnitEnumeratorBounds
-// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-slang %S/Inputs/vpi-unit-enumerator-other.sv %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=vpi=read opt-level=0' -o %t.imported.mlir
+// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-talos %S/Inputs/vpi-unit-enumerator-other.sv %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=vpi=read opt-level=0' -o %t.imported.mlir
 // RUN: env TALOS_TEST_INPUT=%t.imported.mlir %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.CompilationUnitEnumeratorBounds
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 --execution-tier=bytecode -DEXECUTE %S/Inputs/vpi-unit-enumerator-other.sv %s -o %t.bytecode && %t.bytecode
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 --execution-tier=native -DEXECUTE %S/Inputs/vpi-unit-enumerator-other.sv %s -o %t.native && %t.native

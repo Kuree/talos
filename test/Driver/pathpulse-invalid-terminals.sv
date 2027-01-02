@@ -1,5 +1,5 @@
-// RUN: not talos --std=1800-2023 --vpi=off -emit-slang %s -o /dev/null 2>&1 | FileCheck %s
-// RUN: not talos --std=1800-2023 --vpi=full -DBAD_DIRECTION -emit-slang %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: not talos --std=1800-2023 --vpi=off -emit-talos %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: not talos --std=1800-2023 --vpi=full -DBAD_DIRECTION -emit-talos %s -o /dev/null 2>&1 | FileCheck %s
 
 // CHECK: error: PATHPULSE$ requires valid module path input and output terminals
 

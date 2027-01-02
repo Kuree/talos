@@ -1,4 +1,4 @@
-// RUN: cd %S && talos -emit-slang %s -o %t.mlir 2>%t.err
+// RUN: cd %S && talos -emit-talos %s -o %t.mlir 2>%t.err
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
 // RUN: FileCheck %s --allow-empty --check-prefix=WARN < %t.err
 

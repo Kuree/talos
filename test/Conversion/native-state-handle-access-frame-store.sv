@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval active-handoffs=runtime' --mlir-print-ir-after=prepare-native-fragments -o %t.mlir 2> %t.fragments
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval active-handoffs=runtime' --mlir-print-ir-after=prepare-native-fragments -o %t.mlir 2> %t.fragments
 // RUN: FileCheck %s --check-prefix=TYPED < %t.fragments
 // RUN: FileCheck %s --check-prefix=CALL < %t.mlir
 

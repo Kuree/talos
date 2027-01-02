@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/defaults.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.default.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/defaults.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.default.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.default.mlir | talos-opt | FileCheck %s --check-prefix=DEFAULT --implicit-check-not=isolation_diff_supply_only
-// RUN: talos --upf %t/defaults.upf --upf %t/false.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.false.mlir
+// RUN: talos --upf %t/defaults.upf --upf %t/false.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.false.mlir
 // RUN: talos-opt %t.false.mlir | talos-opt | FileCheck %s --check-prefix=FALSE
 // IEEE 1801-2018 6.45: omitted/bare defaults to TRUE; FALSE admits any port.
 // Optional Boolean parsing must preserve following options and caught failures

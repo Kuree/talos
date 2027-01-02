@@ -273,10 +273,10 @@ void SlangASTImporter::importOriginalValueExpression(
     if (auto *unary =
             node.as_if<slang::syntax::PrefixUnaryExpressionSyntax>()) {
       exprAttrs.set("operator_kind",
-                    slangir::UnaryOperatorAttr::get(
+                    ir::SVUnaryOperatorAttr::get(
                         builder.getContext(),
                         convertEnum(slang::ast::OpInfo::getUnary(node.kind))));
-      auto operation = slangir::SourceUnaryExpressionOp::create(
+      auto operation = ir::SVSourceUnaryExpressionOp::create(
           builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
       operation.getBody().emplaceBlock();
       OpBuilder::InsertionGuard guard(builder);
@@ -285,10 +285,10 @@ void SlangASTImporter::importOriginalValueExpression(
     } else if (auto *binary =
                    node.as_if<slang::syntax::BinaryExpressionSyntax>()) {
       exprAttrs.set("operator_kind",
-                    slangir::BinaryOperatorAttr::get(
+                    ir::SVBinaryOperatorAttr::get(
                         builder.getContext(),
                         convertEnum(slang::ast::OpInfo::getBinary(node.kind))));
-      auto operation = slangir::SourceBinaryExpressionOp::create(
+      auto operation = ir::SVSourceBinaryExpressionOp::create(
           builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
       operation.getBody().emplaceBlock();
       OpBuilder::InsertionGuard guard(builder);
@@ -297,7 +297,7 @@ void SlangASTImporter::importOriginalValueExpression(
       self(self, *binary->right);
     } else if (auto *conditional =
                    node.as_if<slang::syntax::ConditionalExpressionSyntax>()) {
-      auto operation = slangir::SourceConditionalExpressionOp::create(
+      auto operation = ir::SVSourceConditionalExpressionOp::create(
           builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
       operation.getBody().emplaceBlock();
       OpBuilder::InsertionGuard guard(builder);
@@ -315,7 +315,7 @@ void SlangASTImporter::importOriginalValueExpression(
                       : node.as<slang::syntax::ConcatenationExpressionSyntax>();
       if (replication)
         exprAttrs.set("replicated", builder.getUnitAttr());
-      auto operation = slangir::SourceConcatenationOp::create(
+      auto operation = ir::SVSourceConcatenationOp::create(
           builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
       OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPointToStart(&operation.getBody().emplaceBlock());
@@ -328,12 +328,12 @@ void SlangASTImporter::importOriginalValueExpression(
       auto reference = valueReference(node.as<slang::syntax::NameSyntax>());
       if (reference.kind == OriginalValueName::Formal) {
         exprAttrs.set("formal", reference.symbol);
-        auto operation = slangir::LetFormalReferenceOp::create(
+        auto operation = ir::SVLetFormalReferenceOp::create(
             builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
         operation.getBody().emplaceBlock();
       } else if (reference.kind == OriginalValueName::Parameter) {
         exprAttrs.set("parameter", reference.symbol);
-        auto operation = slangir::SourceParameterReferenceOp::create(
+        auto operation = ir::SVSourceParameterReferenceOp::create(
             builder, location, TypeRange{}, ValueRange{}, exprAttrs.getAttrs());
         operation.getBody().emplaceBlock();
       } else {
@@ -382,7 +382,7 @@ bool SlangASTImporter::importLetSource(
       bound.visit(*this);
     return !bound.bad();
   }
-  auto node = slangir::LetTemplateOp::create(
+  auto node = ir::SVLetTemplateOp::create(
       builder, sourceLocation(syntax.sourceRange().start()), TypeRange{},
       ValueRange{}, originalSourceAttributes(syntax.sourceRange()).getAttrs());
   OpBuilder::InsertionGuard guard(builder);
@@ -402,7 +402,7 @@ void SlangASTImporter::importLexicalAssertionFormal(
   attrs.set("semantic_type", TypeAttr::get(typeConverter.convert(
                                  formal.declaredType.getType())));
   attrs.set("is_signed", builder.getBoolAttr(false));
-  auto operation = slangir::NamedValueExpressionOp::create(
+  auto operation = ir::SVNamedValueExpressionOp::create(
       builder, sourceLocation(reference.range.start()), TypeRange{},
       ValueRange{}, attrs.getAttrs());
   operation.getBody().emplaceBlock();
@@ -719,7 +719,7 @@ void SlangASTImporter::importLexicalAssertionBody(
       return descriptor ? descriptor->value : 0;
     };
     if (auto *unary = source.template as_if<PrefixUnaryExpressionSyntax>()) {
-      code = opcode(slangir::stringifyUnaryOperator(
+      code = opcode(ir::stringifySVUnaryOperator(
                         convertEnum(ast::OpInfo::getUnary(source.kind))),
                     1);
       operands.push_back(unary->operand);
@@ -727,7 +727,7 @@ void SlangASTImporter::importLexicalAssertionBody(
       if (SyntaxFacts::isAssignmentOperator(source.kind) ||
           source.kind == SyntaxKind::LogicalEquivalenceExpression)
         return {};
-      code = opcode(slangir::stringifyBinaryOperator(
+      code = opcode(ir::stringifySVBinaryOperator(
                         convertEnum(ast::OpInfo::getBinary(source.kind))),
                     2);
       operands = {binary->left, binary->right};
@@ -1010,7 +1010,7 @@ void SlangASTImporter::importLexicalAssertionBody(
   attrs.set("declaration", getSemanticSymbolReference(declaration));
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(&moduleBody);
-  auto record = slangir::AssertionBodyOp::create(
+  auto record = ir::SVAssertionBodyOp::create(
       builder, sourceLocation(syntax.sourceRange().start()), TypeRange{},
       ValueRange{}, attrs.getAttrs());
   pendingReferences.push_back(
@@ -1080,7 +1080,7 @@ void SlangASTImporter::importOriginalParameterDefault(
                                slang::ast::LookupFlags::Type, lookup);
       if (auto reference = parameters.lookup(lookup.found)) {
         attrs.set("parameter", reference);
-        auto node = slangir::SourceTypeReferenceDefaultOp::create(
+        auto node = ir::SVSourceTypeReferenceDefaultOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             attrs.getAttrs());
         node.getBody().emplaceBlock();
@@ -1098,7 +1098,7 @@ void SlangASTImporter::importOriginalParameterDefault(
           context, nullptr);
       if (!type.isError()) {
         attrs.set("semantic_type", TypeAttr::get(typeConverter.convert(type)));
-        auto node = slangir::SourceTypeDefaultOp::create(
+        auto node = ir::SVSourceTypeDefaultOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             attrs.getAttrs());
         node.getBody().emplaceBlock();
@@ -1120,7 +1120,7 @@ void SlangASTImporter::importOriginalParameterDefault(
             /*allowReal=*/collectVPIReflection &&
                 scope->asSymbol().kind ==
                     slang::ast::SymbolKind::InstanceBody)) {
-      auto root = slangir::SourceValueDefaultOp::create(
+      auto root = ir::SVSourceValueDefaultOp::create(
           builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
           attrs.getAttrs());
       root.getBody().emplaceBlock();
@@ -1134,7 +1134,7 @@ void SlangASTImporter::importOriginalParameterDefault(
   attrs.set("reason",
             builder.getStringAttr("original parameter default requires an "
                                   "unimplemented source form"));
-  auto node = slangir::SourceUnsupportedDefaultOp::create(
+  auto node = ir::SVSourceUnsupportedDefaultOp::create(
       builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   node.getBody().emplaceBlock();
@@ -1254,7 +1254,7 @@ void SlangASTImporter::importSourceParameterActuals(
       if (expression && !typeReference && !concreteType && !valueExpression)
         attrs.set("unavailable_rhs",
                   builder.getStringAttr(expression->toString()));
-      auto actual = slangir::SourceParameterActualOp::create(
+      auto actual = ir::SVSourceParameterActualOp::create(
           builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
           attrs.getAttrs());
       actual.getBody().emplaceBlock();
@@ -1267,12 +1267,12 @@ void SlangASTImporter::importSourceParameterActuals(
         Operation *node;
         if (typeReference) {
           typeAttrs.set("parameter", typeReference);
-          node = slangir::SourceTypeReferenceDefaultOp::create(
+          node = ir::SVSourceTypeReferenceDefaultOp::create(
               builder, sourceLocation(expression->sourceRange().start()),
               TypeRange{}, ValueRange{}, typeAttrs.getAttrs());
         } else {
           typeAttrs.set("semantic_type", TypeAttr::get(concreteType));
-          node = slangir::SourceTypeDefaultOp::create(
+          node = ir::SVSourceTypeDefaultOp::create(
               builder, sourceLocation(expression->sourceRange().start()),
               TypeRange{}, ValueRange{}, typeAttrs.getAttrs());
         }
@@ -1304,7 +1304,7 @@ void SlangASTImporter::importSourceDeclaredType(
                                slang::ast::LookupFlags::Type, lookup);
       if (auto reference = types.lookup(lookup.found)) {
         attrs.set("declaration", reference);
-        auto type = slangir::SourceDeclaredTypeReferenceOp::create(
+        auto type = ir::SVSourceDeclaredTypeReferenceOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             attrs.getAttrs());
         type.getBody().emplaceBlock();
@@ -1324,7 +1324,7 @@ void SlangASTImporter::importSourceDeclaredType(
           scope->getCompilation(), *syntax, context, nullptr);
       if (!type.isError()) {
         attrs.set("semantic_type", TypeAttr::get(typeConverter.convert(type)));
-        auto node = slangir::SourceDeclaredTypeOp::create(
+        auto node = ir::SVSourceDeclaredTypeOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             attrs.getAttrs());
         node.getBody().emplaceBlock();
@@ -1340,7 +1340,7 @@ void SlangASTImporter::importSourceDeclaredType(
     spelling = symbol.getSyntax() ? symbol.getSyntax()->toString()
                                   : std::string(symbol.name);
   attrs.set("syntax", builder.getStringAttr(spelling));
-  auto node = slangir::SourceUnavailableTypeOp::create(
+  auto node = ir::SVSourceUnavailableTypeOp::create(
       builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   node.getBody().emplaceBlock();

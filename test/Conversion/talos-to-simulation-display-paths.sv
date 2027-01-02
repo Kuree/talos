@@ -1,6 +1,6 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/a.sv %t/b.sv | FileCheck %s --check-prefix=SLANG
-// RUN: talos -emit-slang %t/a.sv %t/b.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='scope = "$class' --implicit-check-not='scope = "f.$shadow'
+// RUN: talos -emit-talos %t/a.sv %t/b.sv | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %t/a.sv %t/b.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='scope = "$class' --implicit-check-not='scope = "f.$shadow'
 
 // Both compilation units declare class Item and function f, and the unnamed
 // block of top declares an x, which cannot be referenced hierarchically (IEEE
@@ -10,13 +10,13 @@
 // spelling. Text inside a class string parameter is authored, even where it
 // spells a private component.
 
-// SLANG-DAG: slang.symbol.subroutine @{{[^ ]*}} <{display_hierarchical_name = "Item::hi", hierarchical_name = "$class.u1.Item::hi"
-// SLANG-DAG: slang.symbol.subroutine @{{[^ ]*}} <{display_hierarchical_name = "Item::hi", hierarchical_name = "$class.u2.Item::hi"
+// SLANG-DAG: talos.sv.symbol.subroutine @{{[^ ]*}} <{display_hierarchical_name = "Item::hi", hierarchical_name = "$class.u1.Item::hi"
+// SLANG-DAG: talos.sv.symbol.subroutine @{{[^ ]*}} <{display_hierarchical_name = "Item::hi", hierarchical_name = "$class.u2.Item::hi"
 // SLANG-DAG: display_hierarchical_name = "f", hierarchical_name = "f.$shadow.0"
 // SLANG-DAG: display_hierarchical_name = "top.x", hierarchical_name = "top.x.$shadow.1"
 // SLANG-DAG: system_scope_display_path = "Item::hi", system_scope_path = "$class.u1.Item::hi"
 // SLANG-DAG: system_scope_display_path = "f", system_scope_path = "f.$shadow.0"
-// SLANG-DAG: slang.statement.block <{block_display_path = "Item::hi.nb", block_path = "$class.u1.Item::hi.nb"
+// SLANG-DAG: talos.sv.statement.block <{block_display_path = "Item::hi.nb", block_path = "$class.u1.Item::hi.nb"
 
 // CHECK: simulation.display_paths = {
 // CHECK-SAME: "$class.u1.Item::hi" = "Item::hi"

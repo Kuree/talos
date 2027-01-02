@@ -2,7 +2,7 @@
 // purpose is to keep UVM-shaped frontend constructs in the driver test suite
 // without importing the external UVM source tree.
 //
-// RUN: talos -emit-slang --single-unit -I%S/Inputs/mock_uvm \
+// RUN: talos -emit-talos --single-unit -I%S/Inputs/mock_uvm \
 // RUN:   %S/Inputs/mock_uvm/uvm_pkg.sv %s \
 // RUN:   | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos --single-unit -I%S/Inputs/mock_uvm \
@@ -51,14 +51,14 @@ module uvm_smoke;
   end
 endmodule
 
-// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_object"
-// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
-// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_component"
-// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_test"
-// SLANG: slang.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test"
-// SLANG: slang.symbol.subroutine @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test::run_phase"
-// SLANG: slang.timing.delay
-// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_smoke"
+// SLANG: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_object"
+// SLANG: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_phase"
+// SLANG: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_component"
+// SLANG: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_test"
+// SLANG: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test"
+// SLANG: talos.sv.symbol.subroutine @{{[^ ]+}} <{{.*}}hierarchical_name = "smoke_test::run_phase"
+// SLANG: talos.sv.timing.delay
+// SLANG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_smoke"
 
 // TALOS: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_object"
 // TALOS: talos.sv.type.class_type @{{[^ ]+}} <{{.*}}hierarchical_name = "uvm_pkg::uvm_phase"

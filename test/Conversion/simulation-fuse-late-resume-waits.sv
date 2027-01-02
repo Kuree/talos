@@ -1,5 +1,5 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto' -o /dev/null
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto' -o /dev/null
 
 // Fragments that wait on the same edge form one cohort only if their waiters
 // resume in the same region. Each initial waits on posedge clk, resuming in

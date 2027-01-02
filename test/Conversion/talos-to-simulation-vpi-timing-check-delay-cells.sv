@@ -1,8 +1,8 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=vpi=full opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=vpi=read opt-level=0' | FileCheck %s --check-prefix=READ
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=vpi=full opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=vpi=read opt-level=0' | FileCheck %s --check-prefix=READ
 // RUN: talos --top=top --vpi=full -O0 -emit-llvm %s -o - | FileCheck %s --check-prefix=LLVM
 // RUN: talos --top=top --vpi=off -O0 -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=vpi=full opt-level=0' '--encode-talos-sim-to-bytecode=vpi=full' --test-talos-print-bytecode -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYTECODE
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=vpi=full opt-level=0' '--encode-talos-sim-to-bytecode=vpi=full' --test-talos-print-bytecode -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYTECODE
 
 `timescale 1ns / 1ns
 

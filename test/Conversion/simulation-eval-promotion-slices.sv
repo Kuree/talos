@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 // RUN: talos %s -o %t.exe
 // RUN: env TALOS_RT_VERIFY_PROMOTION_SLICES=1 %t.exe | FileCheck %s --check-prefix=OUT

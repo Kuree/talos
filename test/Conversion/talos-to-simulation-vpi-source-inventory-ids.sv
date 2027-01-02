@@ -1,7 +1,7 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--lower-talos-to-sim=vpi=full opt-level=0' \
 // RUN:   | FileCheck %s --check-prefix=CHECK --check-prefix=FULL
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--lower-talos-to-sim=vpi=off opt-level=0' | FileCheck %s
 
 // Class members share the VPI source inventory ID space with object anchors.

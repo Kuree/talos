@@ -1,19 +1,19 @@
 // Elaboration options: top modules and parameters, time scale, constants,
 // declaration order, unknown modules, diagnostics, and slang passthrough.
-// RUN: talos -emit-slang --top=selected_top -G WIDTH=12 %S/Inputs/tops.sv | FileCheck %s --check-prefix=TOP
-// RUN: talos -emit-slang --timescale=10ns/1ns %S/Inputs/timescale.sv | FileCheck %s --check-prefix=TIMESCALE
-// RUN: talos -emit-slang %S/Inputs/exact_constants.sv | FileCheck %s --check-prefix=EXACT-CONSTANT
-// RUN: talos -emit-slang --allow-use-before-declare %S/Inputs/use_before_declare.sv | FileCheck %s --check-prefix=USE-BEFORE-DECLARE
-// RUN: talos -emit-slang --ignore-unknown-modules %S/Inputs/macros.sv | FileCheck %s --check-prefix=IGNORE-UNKNOWN
-// RUN: talos -emit-slang -Wno-unused --error-limit=5 --suppress-warnings=%S/Inputs %S/Inputs/macros.sv | FileCheck %s --check-prefix=DIAGNOSTICS
-// RUN: talos -emit-slang -Xslang --ignore-unknown-modules %S/Inputs/macros.sv | FileCheck %s --check-prefix=XSLANG
+// RUN: talos -emit-talos --top=selected_top -G WIDTH=12 %S/Inputs/tops.sv | FileCheck %s --check-prefix=TOP
+// RUN: talos -emit-talos --timescale=10ns/1ns %S/Inputs/timescale.sv | FileCheck %s --check-prefix=TIMESCALE
+// RUN: talos -emit-talos %S/Inputs/exact_constants.sv | FileCheck %s --check-prefix=EXACT-CONSTANT
+// RUN: talos -emit-talos --allow-use-before-declare %S/Inputs/use_before_declare.sv | FileCheck %s --check-prefix=USE-BEFORE-DECLARE
+// RUN: talos -emit-talos --ignore-unknown-modules %S/Inputs/macros.sv | FileCheck %s --check-prefix=IGNORE-UNKNOWN
+// RUN: talos -emit-talos -Wno-unused --error-limit=5 --suppress-warnings=%S/Inputs %S/Inputs/macros.sv | FileCheck %s --check-prefix=DIAGNOSTICS
+// RUN: talos -emit-talos -Xslang --ignore-unknown-modules %S/Inputs/macros.sv | FileCheck %s --check-prefix=XSLANG
 
 // TOP: hierarchical_name = "selected_top"
-// TOP: !slang.packed_array<11 : 0 x
+// TOP: !talos.ranged_packed_array<11 : 0 x
 // TOP-NOT: @unused_top
-// TIMESCALE: slang.timing.delay
-// TIMESCALE: slang.expression.integer_literal
-// TIMESCALE: slang.expression.time_literal <{constant_value = "0.12345678901234561"
+// TIMESCALE: talos.sv.timing.delay
+// TIMESCALE: talos.sv.expression.integer_literal
+// TIMESCALE: talos.sv.expression.time_literal <{constant_value = "0.12345678901234561"
 // TIMESCALE-SAME: time_scale = "10ns / 1ns"
 // EXACT-CONSTANT: constant_value = "160'b10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz10xz"
 // EXACT-CONSTANT-NOT: ...

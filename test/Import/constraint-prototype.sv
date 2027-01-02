@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s
 // RUN: talos -emit-sim %s | FileCheck %s --check-prefix=RANDOMIZE
 
 // A constraint prototype declares no body of its own: a `pure` constraint never
@@ -29,21 +29,21 @@ module top;
 endmodule
 
 // The pure prototype imports as a declaration with an empty body.
-// CHECK: slang.symbol.constraint_block
+// CHECK: talos.sv.symbol.constraint_block
 // CHECK-SAME: hierarchical_name = "base::c"
 // CHECK-SAME: is_pure
-// CHECK-NOT: slang.constraint.list
+// CHECK-NOT: talos.sv.constraint.list
 
 // The override in the derived class still carries its real body.
-// CHECK: slang.symbol.constraint_block
+// CHECK: talos.sv.symbol.constraint_block
 // CHECK-SAME: hierarchical_name = "derived::c"
-// CHECK: slang.constraint.list
-// CHECK: slang.constraint.expression
+// CHECK: talos.sv.constraint.list
+// CHECK: talos.sv.constraint.expression
 
 // So does an implicit extern prototype whose body was never defined.
-// CHECK: slang.symbol.constraint_block
+// CHECK: talos.sv.symbol.constraint_block
 // CHECK-SAME: hierarchical_name = "implicit_extern::d"
-// CHECK-NOT: slang.constraint.list
+// CHECK-NOT: talos.sv.constraint.list
 
 // IEEE 1800-2023 18.5.1 gives an undefined implicit prototype the semantics of
 // an empty constraint. It does not prevent executable randomization.

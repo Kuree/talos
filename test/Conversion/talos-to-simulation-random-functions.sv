@@ -1,11 +1,11 @@
 // RUN: %split-file %s %t
-// RUN: %if compiled-sampler %{ talos -emit-slang %t/success.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=SUCCESS %}
-// RUN: talos -emit-slang %t/cycle.sv | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=CYCLE
-// RUN: %if !compiled-sampler %{ talos -emit-slang %t/success.sv | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=NO-SAMPLER-PLAN %}
-// RUN: talos -emit-slang %t/output-formal.sv | talos-opt --convert-slang-to-talos '--test-talos-edit-attributes=op=talos.sv.symbol.formal_argument match={name = "value"} set={direction = 1 : i32}' -o %t/output-formal.mlir
+// RUN: %if compiled-sampler %{ talos -emit-talos %t/success.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=SUCCESS %}
+// RUN: talos -emit-talos %t/cycle.sv | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=CYCLE
+// RUN: %if !compiled-sampler %{ talos -emit-talos %t/success.sv | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=NO-SAMPLER-PLAN %}
+// RUN: talos -emit-talos %t/output-formal.sv | talos-opt --finalize-talos-ast '--test-talos-edit-attributes=op=talos.sv.symbol.formal_argument match={name = "value"} set={direction = 1 : i32}' -o %t/output-formal.mlir
 // RUN: not talos-opt %t/output-formal.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=OUTPUT
-// RUN: %if compiled-sampler %{ talos -emit-slang %t/success.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null %}
-// RUN: %if compiled-sampler %{ talos -emit-slang %t/success.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null %}
+// RUN: %if compiled-sampler %{ talos -emit-talos %t/success.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null %}
+// RUN: %if compiled-sampler %{ talos -emit-talos %t/success.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' '--lower-talos-to-sim=opt-level=0' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null %}
 
 // The function body is expanded into both the generated checker and residual
 // program. Its rand `bias` read remains a pre-solve capture, while the actual

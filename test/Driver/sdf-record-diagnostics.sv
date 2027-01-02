@@ -1,8 +1,8 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && talos -emit-slang design.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
+// RUN: cd %t && talos -emit-talos design.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
 // RUN: cd %t && not talos -DBAD design.sv -o sim 2>&1 | FileCheck %s --check-prefix=BAD
 // RUN: cd %t && talos -DBAD -DLATE design.sv -o sim && not ./sim 2>&1 | FileCheck %s --check-prefix=BAD
-// RUN: cd %t && talos -emit-slang dup.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUP
+// RUN: cd %t && talos -emit-talos dup.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUP
 
 // WARN: second.sdf:3:{{[0-9]+}}: warning: SDF IOPATH matches no module path
 // WARN-NEXT: second.sdf:4:{{[0-9]+}}: warning: SDF PORT names no input port '{{x+}}...

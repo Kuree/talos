@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=eval vpi=full timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=eval vpi=full stop-after=materialize' --mlir-print-ir-after=prepare-native-fragments -o /dev/null 2>&1 | FileCheck %s
 

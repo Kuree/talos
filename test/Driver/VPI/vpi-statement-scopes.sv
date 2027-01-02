@@ -2,7 +2,7 @@
 // RUN: env TALOS_TEST_INPUT=%t.read.mlir TALOS_TEST_VPI=read %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.StatementScopes
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 -emit-sim %s -o %t.full.mlir
 // RUN: env TALOS_TEST_INPUT=%t.full.mlir TALOS_TEST_VPI=full %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.StatementScopes
-// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=vpi=read opt-level=0' -o %t.imported.mlir
+// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=vpi=read opt-level=0' -o %t.imported.mlir
 // RUN: env TALOS_TEST_INPUT=%t.imported.mlir TALOS_TEST_VPI=read %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.StatementScopes
 
 int unit_sink;

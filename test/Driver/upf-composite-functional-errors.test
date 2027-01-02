@@ -1,10 +1,10 @@
 // REQUIRES: upf
 // RUN: %split-file %S/upf-composite-functional.test %t
 // RUN: %split-file %s %t/errors
-// RUN: not talos --upf %t/errors/ni.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s
-// RUN: not talos --upf %t/errors/none.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s
-// RUN: not talos --upf %t/errors/required.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=REQUIRED
-// RUN: not talos --upf %t/errors/diamond.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s
+// RUN: not talos --upf %t/errors/ni.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s
+// RUN: not talos --upf %t/errors/none.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s
+// RUN: not talos --upf %t/errors/required.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=REQUIRED
+// RUN: not talos --upf %t/errors/diamond.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s
 // Non-interchangeable functional evidence and mismatched required bias cannot
 // validate composition. Constraints are checked before implicit propagation.
 // CHECK: composite primary supplies are not electrically equivalent or declared functionally equivalent and interchangeable

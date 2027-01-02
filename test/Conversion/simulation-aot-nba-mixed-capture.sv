@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=aot sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=aot sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 4.6(b), 4.9.4, 10.4.2: a runtime capture may consume a
 // generated shadow and then be followed by another generated capture.

@@ -1,8 +1,8 @@
 // RUN: talos --std=1800-2023 -O0 %s -o %t.o0
 // RUN: %t.o0 | FileCheck %s --implicit-check-not=failed
-// RUN: talos --std=1800-2023 -DDYN_SIZE -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
-// RUN: talos --std=1800-2023 -DDYN_BITS -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
-// RUN: talos --std=1800-2023 -DBAD_DIM -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos --std=1800-2023 -DDYN_SIZE -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos --std=1800-2023 -DDYN_BITS -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos --std=1800-2023 -DBAD_DIM -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
 
 // IEEE 1800-2023 16.5.1, 20.6, 20.7: data and array query functions whose
 // result depends only on static types or fixed dimensions do not sample their

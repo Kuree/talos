@@ -118,7 +118,6 @@ FORBIDDEN_DIALECT_LINKS = (
     "TalosSimulationToLLVMCoroutine",
     "TalosSimulationToBytecode",
     "TalosRuntimeToLLVM",
-    "TalosSlangToTalos",
 )
 for cmake_path in sorted((source / "lib/Dialect").rglob("CMakeLists.txt")):
     rel = cmake_path.relative_to(source).as_posix()

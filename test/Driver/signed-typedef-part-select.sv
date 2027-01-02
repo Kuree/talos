@@ -1,4 +1,4 @@
-// RUN: %talos -emit-slang %s -o - | FileCheck %s
+// RUN: %talos -emit-talos %s -o - | FileCheck %s
 
 // IEEE 1800-2023 11.8.1: a part-select is unsigned even when it selects a
 // whole signed vector, and 6.18 makes a typedef name for the same type.
@@ -9,4 +9,4 @@ module top;
   initial result = value[1:0];
 endmodule
 
-// CHECK: slang.expression.range_select <{{.*}}> attributes {{.*}}is_signed = false
+// CHECK: talos.sv.expression.range_select <{{.*}}> attributes {{.*}}is_signed = false

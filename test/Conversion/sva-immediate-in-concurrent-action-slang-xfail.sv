@@ -1,7 +1,7 @@
 // XFAIL: *
 // IEEE 1800-2023 16.14.1 permits immediate assertions in concurrent assertion actions.
 // Slang v12.2 reports that the immediate assertion must be in a procedural context.
-// RUN: talos --std=1800-2023 -emit-slang %s -o %t
+// RUN: talos --std=1800-2023 -emit-talos %s -o %t
 
 module top;
   bit clk, a;

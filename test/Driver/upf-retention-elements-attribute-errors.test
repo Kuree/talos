@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/design.upf -emit-slang %t/retention.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=VALUE
-// RUN: not talos --upf %t/design.upf -emit-slang %t/instance.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=MODEL
-// RUN: not talos --upf %t/design.upf -emit-slang %t/signal.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=MODEL
+// RUN: not talos --upf %t/design.upf -emit-talos %t/retention.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=VALUE
+// RUN: not talos --upf %t/design.upf -emit-talos %t/instance.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=MODEL
+// RUN: not talos --upf %t/design.upf -emit-talos %t/signal.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=MODEL
 // VALUE: UPF_retention must be required or optional
 // MODEL: UPF_is_hard_macro and UPF_is_soft_macro are model-only attributes
 

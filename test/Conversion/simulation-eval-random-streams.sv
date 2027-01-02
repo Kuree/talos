@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 timing=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 timing=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=TRACE --implicit-check-not=operation=simulation.random.legacy --implicit-check-not=operation=simulation.random.distribution --implicit-check-not=operation=simulation.random.next --implicit-check-not=operation=simulation.random.bounded --implicit-check-not=operation=simulation.random.seed < %t.trace
 // RUN: FileCheck %s < %t.mlir
 

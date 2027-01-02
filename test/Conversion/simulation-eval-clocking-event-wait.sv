@@ -1,5 +1,5 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s --check-prefix=SIM
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s
 
 // IEEE 1800-2023 14.10: the clocking block event is triggered in the Observed
 // region, and `always @(cb)` executes in the first Active region after that

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
 
 // IEEE 1800-2023 6.16: a clocked process concatenates a string in generated
 // eval code. The runtime enters no managed scope around generated eval code,

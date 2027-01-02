@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %s | FileCheck %s --check-prefix=TALOS
 
 module for_loop_inventory;
@@ -18,17 +18,17 @@ module for_loop_inventory;
 endmodule
 
 // Expression initializers are children of the for-loop node.
-// SLANG: slang.statement.for_loop <{
+// SLANG: talos.sv.statement.for_loop <{
 // SLANG-SAME: has_condition = true
 // SLANG-SAME: initializer_count = 2 : i64
 // SLANG-SAME: step_count = 2 : i64
-// SLANG: slang.statement.for_loop <{
+// SLANG: talos.sv.statement.for_loop <{
 // SLANG-SAME: has_condition = false
 // SLANG-SAME: initializer_count = 0 : i64
 // SLANG-SAME: step_count = 0 : i64
 // Loop-variable declarations are explicit preceding statements; only the
 // condition and steps belong to this node's expression inventory.
-// SLANG: slang.statement.for_loop <{
+// SLANG: talos.sv.statement.for_loop <{
 // SLANG-SAME: has_condition = true
 // SLANG-SAME: initializer_count = 0 : i64
 // SLANG-SAME: step_count = 2 : i64

@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-slang %s -o - | FileCheck %s
+// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-talos %s -o - | FileCheck %s
 
 // IEEE 1800-2023 37.57 detail 1: the vpiArgument iterator of a let expression
 // returns its arguments in formal declaration order, with a formal's default

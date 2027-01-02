@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto vpi=full sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto vpi=full sim-opt-level=3' | FileCheck %s
 
 // The assertion makes the generated clock loop share its slots with the
 // runtime, which enters such a loop while an owner is revoked. An edge that

@@ -4,8 +4,8 @@
 // RUN: talos --upf %t/driver.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.driver && %t.driver | FileCheck %s
 // RUN: talos --upf %t/refine.upf -O0 --mlir-verify-each %t/design.sv -o %t.refine && %t.refine | FileCheck %s
 // RUN: not talos --upf %t/ni-driver.upf -emit-sim %t/design.sv -o %t.ni 2>&1 | FileCheck %s --check-prefix=DRIVER
-// RUN: not talos --upf %t/late.upf -emit-slang %t/design.sv -o %t.late 2>&1 | FileCheck %s --check-prefix=REQUIRED
-// RUN: not talos --upf %t/conflict.upf -emit-slang %t/design.sv -o %t.conflict 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: not talos --upf %t/late.upf -emit-talos %t/design.sv -o %t.late 2>&1 | FileCheck %s --check-prefix=REQUIRED
+// RUN: not talos --upf %t/conflict.upf -emit-talos %t/design.sv -o %t.conflict 2>&1 | FileCheck %s --check-prefix=CONFLICT
 // A NI B and B NI C do not imply A NI C. A I C remains legal. Shared
 // electrical ground does not contradict whole-set NI. Full6.48 substitution
 // requires I; any explicit6.44 set declaration also requires equal requireds.

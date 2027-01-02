@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval vpi=read stop-after=materialize' | FileCheck %s --implicit-check-not=schedule.state.load_handle --implicit-check-not=schedule.state.store_handle
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval vpi=read stop-after=materialize' | FileCheck %s --implicit-check-not=schedule.state.load_handle --implicit-check-not=schedule.state.store_handle
 
 // The register reads a field of a dynamically indexed element of an array
 // that the initial block forces, so its generated eval body reads the field

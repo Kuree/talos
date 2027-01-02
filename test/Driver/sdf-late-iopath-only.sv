@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: cd %t/now && talos -emit-slang ../design.sv -o - | FileCheck %s --check-prefix=NOW
+// RUN: cd %t/now && talos -emit-talos ../design.sv -o - | FileCheck %s --check-prefix=NOW
 // RUN: cd %t/now && talos ../design.sv -o ../sim && ../sim | FileCheck %s
 // RUN: cd %t/changed && not ../sim 2>&1 | FileCheck %s --check-prefix=CHANGED
 

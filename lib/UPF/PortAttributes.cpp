@@ -2,7 +2,7 @@
 #include "HDLSupplyType.h"
 #ifdef TALOS_ENABLE_UPF
 #include "DesignAttributes.h"
-#include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -173,14 +173,14 @@ void PortAttributes::commit(Delta &&delta) {
       properties[key][name] = std::move(sources);
 }
 LogicalResult PortAttributes::initialize() {
-  module.walk([&](slangir::DefinitionSymbolOp definition) {
+  module.walk([&](ir::SVDefinitionSymbolOp definition) {
     if (auto path = definition.getHierarchicalName())
       models.emplace(path->str(), definition.getName()->str());
   });
   SymbolTableCollection symbols;
   auto hdlSupplyType = findUPFSupplyTypedef(module);
-  module.walk([&](slangir::PortSymbolOp declaration) {
-    auto instance = declaration->getParentOfType<slangir::InstanceSymbolOp>();
+  module.walk([&](ir::SVPortSymbolOp declaration) {
+    auto instance = declaration->getParentOfType<ir::SVInstanceSymbolOp>();
     auto model = instance
                      ? instance->getAttrOfType<StringAttr>("referenced_path")
                      : StringAttr{};
@@ -412,7 +412,7 @@ int PortAttributes::set(
     auto current = objects.find(scope.str());
     localModel =
         current != objects.end() &&
-        current->second->getName().getStringRef() == "slang.symbol.instance" &&
+        isa<ir::SVInstanceSymbolOp>(current->second) &&
         current->second->getAttrOfType<StringAttr>("referenced_path") ==
             StringAttr::get(module->getContext(), model);
   }
@@ -513,8 +513,7 @@ int PortAttributes::set(
                            ? top.str()
                            : queries.resolve(spelling, scope, top);
     auto found = objects.find(path);
-    if (found == objects.end() ||
-        found->second->getName().getStringRef() != "slang.symbol.instance") {
+    if (found == objects.end() || !isa<ir::SVInstanceSymbolOp>(found->second)) {
       fail("port attribute element is not a design instance: " + spelling);
       return false;
     }

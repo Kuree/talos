@@ -5,8 +5,8 @@
 // RUN: talos --upf %t/design.upf -O3 %t/coarse.sv -o %t.coarse && %t.coarse | FileCheck %s --check-prefix=COARSE
 // RUN: talos --upf %t/design.upf -O3 %t/untimed.sv -o %t.untimed && %t.untimed | FileCheck %s --check-prefix=EFFECTS
 // RUN: talos --upf-assume-powered-inputs --upf %t/design.upf -DASSUME -O3 %t/untimed.sv -o %t.assumed && %t.assumed | FileCheck %s --check-prefix=EFFECTS
-// RUN: not talos --upf %t/design.upf -emit-slang %t/mixed.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
-// RUN: not talos --upf %t/design.upf -emit-slang %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
+// RUN: not talos --upf %t/design.upf -emit-talos %t/mixed.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=MIXED
+// RUN: not talos --upf %t/design.upf -emit-talos %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
 // IEEE 1801-2018 11.2/11.2.3.3.4/.5: compiler-provided package functions
 // preserve standard HDL timing, are nonconstant, and retain unused effects.
 // Compatibility mode changes initialization only, including direct domains.

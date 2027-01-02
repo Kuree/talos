@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DGLOBAL %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=GLOBAL
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DGLOBAL %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=GLOBAL
 
 // IEEE 1800-2023 17.7.2, on its example. F1's assume set holds u3 and F1.B1.u1,
 // which reads q through the formal x, and leaves out u4 for its const cast actual.

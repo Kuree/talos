@@ -1,5 +1,5 @@
-// RUN: not %talos -emit-slang %s -o /dev/null 2>&1 | FileCheck %s
-// RUN: %talos -DTAGGED -emit-slang %s -o /dev/null
+// RUN: not %talos -emit-talos %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: %talos -DTAGGED -emit-talos %s -o /dev/null
 
 // IEEE 1800-2023 7.3: dynamic types such as string may appear only in tagged
 // unions. Slang v11 rejects the others but accepts a string member of an untagged

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast | FileCheck %s
 
 `timescale 1ns / 100ps
 

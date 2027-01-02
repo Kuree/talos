@@ -1,9 +1,9 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/computed.sv | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %t/computed.sv | FileCheck %s --check-prefix=SLANG
 // RUN: talos -O0 -emit-sim %t/computed.sv > %t/computed.mlir
 // RUN: FileCheck %s --check-prefix=SIM --implicit-check-not=dynamic_extract < %t/computed.mlir
 // RUN: FileCheck %s --check-prefix=COMPUTED < %t/computed.mlir
-// RUN: talos -emit-slang %t/literal.sv | FileCheck %s --check-prefix=LITERAL
+// RUN: talos -emit-talos %t/literal.sv | FileCheck %s --check-prefix=LITERAL
 // RUN: talos -O0 -emit-sim %t/literal.sv | FileCheck %s --check-prefix=SIM --implicit-check-not=dynamic_extract
 
 // A part-select bound and a replication count must be constant, and
@@ -29,7 +29,7 @@ module top (output logic [7:0] narrow, input var logic [15:0] wide);
 endmodule
 
 // The computed bound carries the value elaboration folded for it.
-// SLANG: slang.expression.binary_op
+// SLANG: talos.sv.expression.binary_op
 // SLANG-SAME: folded_constant = "7"
 
 // Check lowering before optimization removes these unobserved output stores.

@@ -1,9 +1,9 @@
-// RUN: not talos -emit-slang -DBAD_NONOVERLAP %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
-// RUN: not talos -emit-slang -DBAD_OVERLAP %s 2>&1 | FileCheck %s --check-prefix=OVERLAP
-// RUN: not talos -emit-slang -DBAD_SIGNALS %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
-// RUN: not talos -emit-slang -DBAD_NESTED %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
-// RUN: not talos -emit-slang -DBAD_EMPTY_CONCAT %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
-// RUN: talos -emit-slang -DLEGAL %s 2>&1 | FileCheck %s --check-prefix=LEGAL
+// RUN: not talos -emit-talos -DBAD_NONOVERLAP %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
+// RUN: not talos -emit-talos -DBAD_OVERLAP %s 2>&1 | FileCheck %s --check-prefix=OVERLAP
+// RUN: not talos -emit-talos -DBAD_SIGNALS %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
+// RUN: not talos -emit-talos -DBAD_NESTED %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
+// RUN: not talos -emit-talos -DBAD_EMPTY_CONCAT %s 2>&1 | FileCheck %s --check-prefix=NONOVERLAP
+// RUN: talos -emit-talos -DLEGAL %s 2>&1 | FileCheck %s --check-prefix=LEGAL
 
 // IEEE 1800-2023 16.12.22 b), c): the antecedent of |-> shall be nondegenerate
 // and the antecedent of |=> shall admit at least one match. F.5 defines T |= b
@@ -46,5 +46,5 @@ endmodule
 // NONOVERLAP: error: IEEE 1800-2023 16.12.22: the antecedent of a nonoverlapping implication must admit at least one match
 // OVERLAP: error: IEEE 1800-2023 16.12.22: the antecedent of an overlapping implication must be nondegenerate
 // LEGAL-NOT: error:
-// LEGAL: slang.symbol.definition
+// LEGAL: talos.sv.symbol.definition
 // LEGAL-NOT: error:

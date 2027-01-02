@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\"}"' \
 // RUN:   '--lower-talos-to-sim=opt-level=0 vpi=read' \
 // RUN:   '--encode-talos-sim-to-bytecode=vpi=read' | FileCheck %s

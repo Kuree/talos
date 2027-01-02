@@ -1,10 +1,10 @@
 // RUN: talos -O3 --two-state --vpi=off --native-scheduler=eval %s -o %t.eval
 // RUN: %t.eval | FileCheck %s
-// RUN: talos -emit-slang --two-state %s | talos-opt --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.two_state}"},test-talos-native-backend{scheduler=eval sim-opt-level=3 active-handoffs=runtime})' --mlir-print-ir-after=prepare-native-fragments,materialize-native-processes -o /dev/null 2> %t.fragments
+// RUN: talos -emit-talos --two-state %s | talos-opt --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.two_state}"},test-talos-native-backend{scheduler=eval sim-opt-level=3 active-handoffs=runtime})' --mlir-print-ir-after=prepare-native-fragments,materialize-native-processes -o /dev/null 2> %t.fragments
 // RUN: FileCheck %s --check-prefix=SLICE < %t.fragments
 // RUN: talos -O3 --two-state --vpi=off --native-scheduler=eval +define+WATCH_PAYLOAD %s -o %t.watched
 // RUN: %t.watched | FileCheck %s --check-prefix=WATCH
-// RUN: talos -emit-slang --two-state +define+WATCH_PAYLOAD %s | talos-opt --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.two_state}"},test-talos-native-backend{scheduler=eval sim-opt-level=3 active-handoffs=runtime})' --mlir-print-ir-after=prepare-native-fragments -o /dev/null 2> %t.watched.fragments
+// RUN: talos -emit-talos --two-state +define+WATCH_PAYLOAD %s | talos-opt --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.two_state}"},test-talos-native-backend{scheduler=eval sim-opt-level=3 active-handoffs=runtime})' --mlir-print-ir-after=prepare-native-fragments -o /dev/null 2> %t.watched.fragments
 // RUN: FileCheck %s --check-prefix=WATCH-IR < %t.watched.fragments
 
 // The handoff between the two combinational processes keeps their frames

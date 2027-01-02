@@ -1,9 +1,9 @@
-// RUN: %talos -emit-slang %s | FileCheck %s
+// RUN: %talos -emit-talos %s | FileCheck %s
 
 // Identical parents can share one analyzed Slang body. Check the driver
 // facts for the leaf inside each elaborated parent.
-// CHECK-DAG: slang.port.connection <{{.*}}formal_path = "top.a.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
-// CHECK-DAG: slang.port.connection <{{.*}}formal_path = "top.b.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
+// CHECK-DAG: talos.sv.port.connection <{{.*}}formal_path = "top.a.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
+// CHECK-DAG: talos.sv.port.connection <{{.*}}formal_path = "top.b.u.p"{{.*}}is_net = true{{.*}}driven_only_by_input_port
 
 module leaf(input logic p);
 endmodule

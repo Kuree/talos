@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang --top=top %s | FileCheck %s
+// RUN: talos -emit-raw-talos --top=top %s | FileCheck %s
 
 // A definition with a required parameter is semantically checked by slang in
 // an uninstantiated context. Parameter-dependent member types are deliberately
@@ -13,11 +13,11 @@ endinterface
 module top;
 endmodule
 
-// CHECK: slang.symbol.instance @{{[^ ]+}} <{hierarchical_name = "$unit"
+// CHECK: talos.sv.symbol.instance @{{[^ ]+}} <{hierarchical_name = "$unit"
 // CHECK-SAME: is_uninstantiated = true
-// CHECK: slang.symbol.subroutine @{{[^ ]+}} <{
+// CHECK: talos.sv.symbol.subroutine @{{[^ ]+}} <{
 // CHECK-SAME: name = "pass"
-// CHECK-SAME: semantic_type = !slang.subroutine<(!slang.error<false>) -> !slang.error<false>, false>
-// CHECK: slang.symbol.formal_argument @{{[^ ]+}} <{
+// CHECK-SAME: semantic_type = !talos.subroutine<(!talos.error<false>) -> !talos.error<false>, false>
+// CHECK: talos.sv.symbol.formal_argument @{{[^ ]+}} <{
 // CHECK-SAME: name = "value"
-// CHECK-SAME: semantic_type = !slang.error<false>
+// CHECK-SAME: semantic_type = !talos.error<false>

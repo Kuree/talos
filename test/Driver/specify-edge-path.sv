@@ -2,8 +2,8 @@
 // RUN: %t.o3.native | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
-// RUN: talos -emit-slang %s -o - | FileCheck %s --check-prefix=SLANG
-// RUN: talos -emit-slang %s -o - | FileCheck %s --check-prefix=SLANGMETA
+// RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=SLANGMETA
 // RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=TALOS
 // RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=TALOSMETA
 

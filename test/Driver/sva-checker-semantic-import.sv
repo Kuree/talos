@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %s | FileCheck %s --check-prefix=TALOS
 
 checker handshake_checker(
@@ -35,12 +35,12 @@ module sva_checker_semantic_import(
   end
 endmodule
 
-// SLANG: slang.symbol.checker
+// SLANG: talos.sv.symbol.checker
 // SLANG-SAME: name = "handshake_checker"
 // SLANG-SAME: port_count = 5 : i64
 // SLANG-SAME: port_paths = ["handshake_checker.clock_event", "handshake_checker.reset_n", "handshake_checker.request", "handshake_checker.acknowledge", "handshake_checker.completed"]
 // SLANG-SAME: port_symbols = [
-// SLANG: slang.symbol.checker_instance
+// SLANG: talos.sv.symbol.checker_instance
 // SLANG-SAME: connection_actual_kinds = array<i64: 2, 0, 0, 0, 0>
 // SLANG-SAME: connection_attribute_counts = array<i64: 0, 0, 0, 0, 0>
 // SLANG-SAME: connection_count = 5 : i64
@@ -50,33 +50,33 @@ endmodule
 // SLANG-SAME: name = "checker_i"
 // SLANG-SAME: referenced_checker_path = "handshake_checker"
 // SLANG-SAME: referenced_checker_symbol =
-// SLANG: slang.symbol.checker_instance_body
+// SLANG: talos.sv.symbol.checker_instance_body
 // SLANG-SAME: instance_depth = 0 : i64
 // SLANG-SAME: instance_flags = 0 : i64
 // SLANG-SAME: is_procedural = false
 // SLANG-SAME: parent_instance_path = "sva_checker_semantic_import.checker_i"
 // SLANG-SAME: parent_instance_symbol =
 // SLANG-SAME: referenced_checker_path = "handshake_checker"
-// SLANG: slang.symbol.clocking_block
+// SLANG: talos.sv.symbol.clocking_block
 // SLANG-SAME: hierarchical_name = "sva_checker_semantic_import.checker_i.cb"
 // SLANG-SAME: is_default = true
-// SLANG: slang.symbol.property
+// SLANG: talos.sv.symbol.property
 // SLANG-SAME: default_clocking_path = "sva_checker_semantic_import.checker_i.cb"
 // SLANG-SAME: name = "response"
-// SLANG: slang.symbol.local_assertion_var
+// SLANG: talos.sv.symbol.local_assertion_var
 // SLANG-SAME: name = "request_at_start"
 // SLANG: assertion_local_declaration
-// SLANG: slang.statement.concurrent_assertion
+// SLANG: talos.sv.statement.concurrent_assertion
 // SLANG-SAME: default_clocking_path = "sva_checker_semantic_import.checker_i.cb"
 // SLANG-SAME: has_default_disable = true
-// SLANG: slang.symbol.checker_instance
+// SLANG: talos.sv.symbol.checker_instance
 // SLANG-SAME: is_procedural = true
 // SLANG-SAME: name = "procedural_i"
 // SLANG-SAME: referenced_checker_path = "handshake_checker"
-// SLANG: slang.symbol.checker_instance_body
+// SLANG: talos.sv.symbol.checker_instance_body
 // SLANG-SAME: is_procedural = true
 // SLANG-SAME: parent_instance_path = "sva_checker_semantic_import.procedural_i"
-// SLANG: slang.statement.procedural_checker
+// SLANG: talos.sv.statement.procedural_checker
 // SLANG-SAME: instance_count = 1 : i64
 // SLANG-SAME: instance_paths = ["sva_checker_semantic_import.procedural_i"]
 // SLANG-SAME: instance_symbols = [

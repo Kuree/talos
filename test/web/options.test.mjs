@@ -53,7 +53,7 @@ assert.equal(formatCommand({ ...DEFAULTS, stage: 'run', extra: '"a b"' }),
 assert.equal(DEFAULT_STAGE, 'run');
 assert.equal(findStage('missing').id, DEFAULT_STAGE);
 assert.deepEqual(STAGES.map((stage) => stage.id), [
-  'preprocess', 'slang', 'talos', 'sim', 'schedule', 'llvm', 'run', 'waveform',
+  'preprocess', 'talos', 'sim', 'schedule', 'llvm', 'run', 'waveform',
   'coverage',
 ]);
 assert.equal(findStage('schedule').language, 'mlir');

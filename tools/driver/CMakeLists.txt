@@ -156,14 +156,13 @@ function(talos_configure_driver target)
     TalosSAIFIR
     TalosUPF
     TalosIR
+    TalosDialectTransforms
     TalosRuntimeIR
     TalosSimulationIR
     TalosSimulationTransforms
     TalosSimulationToBytecode
     TalosSimulationToLLVMCoroutine
     TalosLLVMPasses
-    TalosSlangIR
-    TalosSlangToTalos
     TalosToSimulation
     MLIRBytecodeWriter
     MLIRIR

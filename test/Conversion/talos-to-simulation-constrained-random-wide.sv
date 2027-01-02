@@ -1,26 +1,26 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/wide-unconstrained.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=WIDE
+// RUN: talos -emit-talos %t/wide-unconstrained.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=WIDE
 // RUN: %if z3 %{ \
-// RUN:   talos -emit-slang %t/wide-equality.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' \
+// RUN:   talos -emit-talos %t/wide-equality.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' \
 // RUN:     | FileCheck %s --check-prefix=EQUALITY \
 // RUN: %}
 // RUN: %if z3 %{ \
-// RUN:   talos -emit-slang %t/wide-table.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' \
+// RUN:   talos -emit-talos %t/wide-table.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' \
 // RUN:     | FileCheck %s --check-prefix=WIDE-TABLE \
 // RUN: %}
 // RUN: %if z3 %{ \
-// RUN:   talos -emit-slang %t/wide-residual.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
+// RUN:   talos -emit-talos %t/wide-residual.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
 // RUN:     '--lower-talos-to-sim=opt-level=0' \
 // RUN:     | FileCheck %s --check-prefix=RESIDUAL \
 // RUN: %}
 // RUN: %if z3 %{ \
-// RUN:   talos -emit-slang %t/wide-residual.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
+// RUN:   talos -emit-talos %t/wide-residual.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
 // RUN:     '--lower-talos-to-sim=opt-level=0' \
 // RUN:     --convert-talos-sim-processes-to-llvm-coroutines \
 // RUN:     | FileCheck %s --check-prefix=RESIDUAL-NATIVE \
 // RUN: %}
 // RUN: %if z3 %{ \
-// RUN:   talos -emit-slang %t/wide-residual.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
+// RUN:   talos -emit-talos %t/wide-residual.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' - \
 // RUN:     '--lower-talos-to-sim=opt-level=0' \
 // RUN:     '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null \
 // RUN: %}

@@ -99,110 +99,109 @@ bool isWholeTypeSigned(const slang::ast::Type &sourceType) {
   return element->isSigned();
 }
 
-slangir::ArgumentDirection
-convertEnum(slang::ast::ArgumentDirection direction) {
+ir::SVArgumentDirection convertEnum(slang::ast::ArgumentDirection direction) {
   switch (direction) {
   case slang::ast::ArgumentDirection::In:
-    return slangir::ArgumentDirection::In;
+    return ir::SVArgumentDirection::In;
   case slang::ast::ArgumentDirection::Out:
-    return slangir::ArgumentDirection::Out;
+    return ir::SVArgumentDirection::Out;
   case slang::ast::ArgumentDirection::InOut:
-    return slangir::ArgumentDirection::InOut;
+    return ir::SVArgumentDirection::InOut;
   case slang::ast::ArgumentDirection::Ref:
-    return slangir::ArgumentDirection::Ref;
+    return ir::SVArgumentDirection::Ref;
   }
   llvm_unreachable("unknown slang argument direction");
 }
 
-slangir::DriveStrength convertEnum(slang::ast::DriveStrength strength) {
+ir::SVDriveStrength convertEnum(slang::ast::DriveStrength strength) {
   switch (strength) {
   case slang::ast::DriveStrength::Supply:
-    return slangir::DriveStrength::Supply;
+    return ir::SVDriveStrength::Supply;
   case slang::ast::DriveStrength::Strong:
-    return slangir::DriveStrength::Strong;
+    return ir::SVDriveStrength::Strong;
   case slang::ast::DriveStrength::Pull:
-    return slangir::DriveStrength::Pull;
+    return ir::SVDriveStrength::Pull;
   case slang::ast::DriveStrength::Weak:
-    return slangir::DriveStrength::Weak;
+    return ir::SVDriveStrength::Weak;
   case slang::ast::DriveStrength::HighZ:
-    return slangir::DriveStrength::HighZ;
+    return ir::SVDriveStrength::HighZ;
   }
   llvm_unreachable("unknown slang drive strength");
 }
 
-slangir::ChargeStrength convertEnum(slang::ast::ChargeStrength strength) {
+ir::SVChargeStrength convertEnum(slang::ast::ChargeStrength strength) {
   switch (strength) {
   case slang::ast::ChargeStrength::Small:
-    return slangir::ChargeStrength::Small;
+    return ir::SVChargeStrength::Small;
   case slang::ast::ChargeStrength::Medium:
-    return slangir::ChargeStrength::Medium;
+    return ir::SVChargeStrength::Medium;
   case slang::ast::ChargeStrength::Large:
-    return slangir::ChargeStrength::Large;
+    return ir::SVChargeStrength::Large;
   }
   llvm_unreachable("unknown slang charge strength");
 }
 
-slangir::DefinitionKind convertEnum(slang::ast::DefinitionKind kind) {
+ir::SVDefinitionKind convertEnum(slang::ast::DefinitionKind kind) {
   switch (kind) {
   case slang::ast::DefinitionKind::Module:
-    return slangir::DefinitionKind::Module;
+    return ir::SVDefinitionKind::Module;
   case slang::ast::DefinitionKind::Interface:
-    return slangir::DefinitionKind::Interface;
+    return ir::SVDefinitionKind::Interface;
   case slang::ast::DefinitionKind::Program:
-    return slangir::DefinitionKind::Program;
+    return ir::SVDefinitionKind::Program;
   }
   llvm_unreachable("unknown slang definition kind");
 }
 
-slangir::ProceduralBlockKind convertEnum(slang::ast::ProceduralBlockKind kind) {
+ir::SVProceduralBlockKind convertEnum(slang::ast::ProceduralBlockKind kind) {
   switch (kind) {
   case slang::ast::ProceduralBlockKind::Initial:
-    return slangir::ProceduralBlockKind::Initial;
+    return ir::SVProceduralBlockKind::Initial;
   case slang::ast::ProceduralBlockKind::Final:
-    return slangir::ProceduralBlockKind::Final;
+    return ir::SVProceduralBlockKind::Final;
   case slang::ast::ProceduralBlockKind::Always:
-    return slangir::ProceduralBlockKind::Always;
+    return ir::SVProceduralBlockKind::Always;
   case slang::ast::ProceduralBlockKind::AlwaysComb:
-    return slangir::ProceduralBlockKind::AlwaysComb;
+    return ir::SVProceduralBlockKind::AlwaysComb;
   case slang::ast::ProceduralBlockKind::AlwaysLatch:
-    return slangir::ProceduralBlockKind::AlwaysLatch;
+    return ir::SVProceduralBlockKind::AlwaysLatch;
   case slang::ast::ProceduralBlockKind::AlwaysFF:
-    return slangir::ProceduralBlockKind::AlwaysFF;
+    return ir::SVProceduralBlockKind::AlwaysFF;
   }
   llvm_unreachable("unknown slang procedural block kind");
 }
 
-slangir::StatementBlockKind convertEnum(slang::ast::StatementBlockKind kind) {
+ir::SVStatementBlockKind convertEnum(slang::ast::StatementBlockKind kind) {
   switch (kind) {
   case slang::ast::StatementBlockKind::Sequential:
-    return slangir::StatementBlockKind::Sequential;
+    return ir::SVStatementBlockKind::Sequential;
   case slang::ast::StatementBlockKind::JoinAll:
-    return slangir::StatementBlockKind::JoinAll;
+    return ir::SVStatementBlockKind::JoinAll;
   case slang::ast::StatementBlockKind::JoinAny:
-    return slangir::StatementBlockKind::JoinAny;
+    return ir::SVStatementBlockKind::JoinAny;
   case slang::ast::StatementBlockKind::JoinNone:
-    return slangir::StatementBlockKind::JoinNone;
+    return ir::SVStatementBlockKind::JoinNone;
   }
   llvm_unreachable("unknown slang statement block kind");
 }
 
-slangir::SubroutineKind convertEnum(slang::ast::SubroutineKind kind) {
+ir::SVSubroutineKind convertEnum(slang::ast::SubroutineKind kind) {
   switch (kind) {
   case slang::ast::SubroutineKind::Function:
-    return slangir::SubroutineKind::Function;
+    return ir::SVSubroutineKind::Function;
   case slang::ast::SubroutineKind::Task:
-    return slangir::SubroutineKind::Task;
+    return ir::SVSubroutineKind::Task;
   }
   llvm_unreachable("unknown slang subroutine kind");
 }
 
-slangir::UnaryOperator convertEnum(slang::ast::UnaryOperator op) {
+ir::SVUnaryOperator convertEnum(slang::ast::UnaryOperator op) {
   static_assert(static_cast<int>(slang::ast::UnaryOperator::Plus) == 0 &&
                 static_cast<int>(slang::ast::UnaryOperator::Postdecrement) ==
                     13);
 #define MAP_UNARY(Name)                                                        \
   case slang::ast::UnaryOperator::Name:                                        \
-    return slangir::UnaryOperator::Name
+    return ir::SVUnaryOperator::Name
   switch (op) {
     MAP_UNARY(Plus);
     MAP_UNARY(Minus);
@@ -223,12 +222,12 @@ slangir::UnaryOperator convertEnum(slang::ast::UnaryOperator op) {
   llvm_unreachable("unknown slang unary operator");
 }
 
-slangir::BinaryOperator convertEnum(slang::ast::BinaryOperator op) {
+ir::SVBinaryOperator convertEnum(slang::ast::BinaryOperator op) {
   static_assert(static_cast<int>(slang::ast::BinaryOperator::Add) == 0 &&
                 static_cast<int>(slang::ast::BinaryOperator::Power) == 27);
 #define MAP_BINARY(Name)                                                       \
   case slang::ast::BinaryOperator::Name:                                       \
-    return slangir::BinaryOperator::Name
+    return ir::SVBinaryOperator::Name
   switch (op) {
     MAP_BINARY(Add);
     MAP_BINARY(Subtract);
@@ -263,155 +262,150 @@ slangir::BinaryOperator convertEnum(slang::ast::BinaryOperator op) {
   llvm_unreachable("unknown slang binary operator");
 }
 
-slangir::UniquePriorityCheck
-convertEnum(slang::ast::UniquePriorityCheck check) {
+ir::SVUniquePriorityCheck convertEnum(slang::ast::UniquePriorityCheck check) {
   static_assert(static_cast<int>(slang::ast::UniquePriorityCheck::None) == 0 &&
                 static_cast<int>(slang::ast::UniquePriorityCheck::Priority) ==
                     3);
-  return static_cast<slangir::UniquePriorityCheck>(static_cast<int>(check));
+  return static_cast<ir::SVUniquePriorityCheck>(static_cast<int>(check));
 }
 
-slangir::CaseCondition
-convertEnum(slang::ast::CaseStatementCondition condition) {
+ir::SVCaseCondition convertEnum(slang::ast::CaseStatementCondition condition) {
   static_assert(
       static_cast<int>(slang::ast::CaseStatementCondition::Normal) == 0 &&
       static_cast<int>(slang::ast::CaseStatementCondition::Inside) == 3);
-  return static_cast<slangir::CaseCondition>(static_cast<int>(condition));
+  return static_cast<ir::SVCaseCondition>(static_cast<int>(condition));
 }
 
-slangir::AssertionKind convertEnum(slang::ast::AssertionKind kind) {
+ir::SVAssertionKind convertEnum(slang::ast::AssertionKind kind) {
   static_assert(static_cast<int>(slang::ast::AssertionKind::Assert) == 0 &&
                 static_cast<int>(slang::ast::AssertionKind::Expect) == 5);
-  return static_cast<slangir::AssertionKind>(static_cast<int>(kind));
+  return static_cast<ir::SVAssertionKind>(static_cast<int>(kind));
 }
 
-slangir::CoverageBinKind
-convertEnum(slang::ast::CoverageBinSymbol::BinKind kind) {
+ir::SVCoverageBinKind convertEnum(slang::ast::CoverageBinSymbol::BinKind kind) {
   static_assert(static_cast<int>(slang::ast::CoverageBinSymbol::Bins) == 0 &&
                 static_cast<int>(slang::ast::CoverageBinSymbol::IgnoreBins) ==
                     2);
-  return static_cast<slangir::CoverageBinKind>(static_cast<int>(kind));
+  return static_cast<ir::SVCoverageBinKind>(static_cast<int>(kind));
 }
 
-slangir::EdgeKind convertEnum(slang::ast::EdgeKind edge) {
+ir::EdgeKind convertEnum(slang::ast::EdgeKind edge) {
   switch (edge) {
   case slang::ast::EdgeKind::None:
-    return slangir::EdgeKind::None;
+    return ir::EdgeKind::Change;
   case slang::ast::EdgeKind::PosEdge:
-    return slangir::EdgeKind::PosEdge;
+    return ir::EdgeKind::Posedge;
   case slang::ast::EdgeKind::NegEdge:
-    return slangir::EdgeKind::NegEdge;
+    return ir::EdgeKind::Negedge;
   case slang::ast::EdgeKind::BothEdges:
-    return slangir::EdgeKind::BothEdges;
+    return ir::EdgeKind::Both;
   }
   llvm_unreachable("unknown slang edge kind");
 }
 
-slangir::RangeSelectionKind convertEnum(slang::ast::RangeSelectionKind kind) {
+ir::SVRangeSelectionKind convertEnum(slang::ast::RangeSelectionKind kind) {
   static_assert(static_cast<int>(slang::ast::RangeSelectionKind::Simple) == 0 &&
                 static_cast<int>(slang::ast::RangeSelectionKind::IndexedDown) ==
                     2);
-  return static_cast<slangir::RangeSelectionKind>(static_cast<int>(kind));
+  return static_cast<ir::SVRangeSelectionKind>(static_cast<int>(kind));
 }
 
-slangir::VariableLifetime convertEnum(slang::ast::VariableLifetime lifetime) {
+ir::SVVariableLifetime convertEnum(slang::ast::VariableLifetime lifetime) {
   static_assert(static_cast<int>(slang::ast::VariableLifetime::Automatic) ==
                     0 &&
                 static_cast<int>(slang::ast::VariableLifetime::Static) == 1);
-  return static_cast<slangir::VariableLifetime>(static_cast<int>(lifetime));
+  return static_cast<ir::SVVariableLifetime>(static_cast<int>(lifetime));
 }
 
-slangir::Visibility convertEnum(slang::ast::Visibility visibility) {
+ir::SVVisibility convertEnum(slang::ast::Visibility visibility) {
   static_assert(static_cast<int>(slang::ast::Visibility::Public) == 0 &&
                 static_cast<int>(slang::ast::Visibility::Local) == 2);
-  return static_cast<slangir::Visibility>(static_cast<int>(visibility));
+  return static_cast<ir::SVVisibility>(static_cast<int>(visibility));
 }
 
-slangir::RandMode convertEnum(slang::ast::RandMode mode) {
+ir::SVRandMode convertEnum(slang::ast::RandMode mode) {
   static_assert(static_cast<int>(slang::ast::RandMode::None) == 0 &&
                 static_cast<int>(slang::ast::RandMode::RandC) == 2);
-  return static_cast<slangir::RandMode>(static_cast<int>(mode));
+  return static_cast<ir::SVRandMode>(static_cast<int>(mode));
 }
 
-slangir::IntegralFlavor convertEnum(slang::ast::ScalarType::Kind kind) {
+ir::SVIntegralFlavor convertEnum(slang::ast::ScalarType::Kind kind) {
   switch (kind) {
   case slang::ast::ScalarType::Bit:
-    return slangir::IntegralFlavor::Bit;
+    return ir::SVIntegralFlavor::Bit;
   case slang::ast::ScalarType::Logic:
-    return slangir::IntegralFlavor::Logic;
+    return ir::SVIntegralFlavor::Logic;
   case slang::ast::ScalarType::Reg:
-    return slangir::IntegralFlavor::Reg;
+    return ir::SVIntegralFlavor::Reg;
   }
   llvm_unreachable("unknown slang scalar type");
 }
 
-slangir::IntegralFlavor
-convertEnum(slang::ast::PredefinedIntegerType::Kind kind) {
+ir::SVIntegralFlavor convertEnum(slang::ast::PredefinedIntegerType::Kind kind) {
   switch (kind) {
   case slang::ast::PredefinedIntegerType::ShortInt:
-    return slangir::IntegralFlavor::ShortInt;
+    return ir::SVIntegralFlavor::ShortInt;
   case slang::ast::PredefinedIntegerType::Int:
-    return slangir::IntegralFlavor::Int;
+    return ir::SVIntegralFlavor::Int;
   case slang::ast::PredefinedIntegerType::LongInt:
-    return slangir::IntegralFlavor::LongInt;
+    return ir::SVIntegralFlavor::LongInt;
   case slang::ast::PredefinedIntegerType::Byte:
-    return slangir::IntegralFlavor::Byte;
+    return ir::SVIntegralFlavor::Byte;
   case slang::ast::PredefinedIntegerType::Integer:
-    return slangir::IntegralFlavor::Integer;
+    return ir::SVIntegralFlavor::Integer;
   case slang::ast::PredefinedIntegerType::Time:
-    return slangir::IntegralFlavor::Time;
+    return ir::SVIntegralFlavor::Time;
   }
   llvm_unreachable("unknown slang predefined integer type");
 }
 
-slangir::NetKind convertEnum(slang::ast::NetType::NetKind kind) {
+ir::SVNetKind convertEnum(slang::ast::NetType::NetKind kind) {
   static_assert(static_cast<int>(slang::ast::NetType::Unknown) == 0 &&
                 static_cast<int>(slang::ast::NetType::UserDefined) == 14);
-  return static_cast<slangir::NetKind>(static_cast<int>(kind));
+  return static_cast<ir::SVNetKind>(static_cast<int>(kind));
 }
 
-slangir::CoverageTransitionRepeatKind
+ir::SVCoverageTransitionRepeatKind
 convertEnum(slang::ast::CoverageBinSymbol::TransRangeList::RepeatKind kind) {
   using Source = slang::ast::CoverageBinSymbol::TransRangeList;
   static_assert(static_cast<int>(Source::None) == 0 &&
                 static_cast<int>(Source::Consecutive) == 1 &&
                 static_cast<int>(Source::Nonconsecutive) == 2 &&
                 static_cast<int>(Source::GoTo) == 3);
-  return static_cast<slangir::CoverageTransitionRepeatKind>(
+  return static_cast<ir::SVCoverageTransitionRepeatKind>(
       static_cast<int>(kind));
 }
 
-slangir::NetExpansionHint
-convertEnum(slang::ast::NetSymbol::ExpansionHint hint) {
+ir::SVNetExpansionHint convertEnum(slang::ast::NetSymbol::ExpansionHint hint) {
   static_assert(static_cast<int>(slang::ast::NetSymbol::None) == 0 &&
                 static_cast<int>(slang::ast::NetSymbol::Vectored) == 1 &&
                 static_cast<int>(slang::ast::NetSymbol::Scalared) == 2);
-  return static_cast<slangir::NetExpansionHint>(static_cast<int>(hint));
+  return static_cast<ir::SVNetExpansionHint>(static_cast<int>(hint));
 }
 
-slangir::AssertionUnaryOperator
+ir::SVAssertionUnaryOperator
 convertEnum(slang::ast::UnaryAssertionOperator op) {
   static_assert(
       static_cast<int>(slang::ast::UnaryAssertionOperator::Not) == 0 &&
       static_cast<int>(slang::ast::UnaryAssertionOperator::SEventually) == 6);
-  return static_cast<slangir::AssertionUnaryOperator>(static_cast<int>(op));
+  return static_cast<ir::SVAssertionUnaryOperator>(static_cast<int>(op));
 }
 
-slangir::AssertionBinaryOperator
+ir::SVAssertionBinaryOperator
 convertEnum(slang::ast::BinaryAssertionOperator op) {
   static_assert(
       static_cast<int>(slang::ast::BinaryAssertionOperator::And) == 0 &&
       static_cast<int>(
           slang::ast::BinaryAssertionOperator::NonOverlappedFollowedBy) == 14);
-  return static_cast<slangir::AssertionBinaryOperator>(static_cast<int>(op));
+  return static_cast<ir::SVAssertionBinaryOperator>(static_cast<int>(op));
 }
 
-slangir::SequenceRepetitionKind
+ir::SVSequenceRepetitionKind
 convertEnum(slang::ast::SequenceRepetition::Kind kind) {
   static_assert(static_cast<int>(slang::ast::SequenceRepetition::Consecutive) ==
                     0 &&
                 static_cast<int>(slang::ast::SequenceRepetition::GoTo) == 2);
-  return static_cast<slangir::SequenceRepetitionKind>(static_cast<int>(kind));
+  return static_cast<ir::SVSequenceRepetitionKind>(static_cast<int>(kind));
 }
 
 SlangTypeConverter::SlangTypeConverter(
@@ -435,19 +429,19 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
     // TimeType denotes the standard unsigned four-state time atom.
     if (integer.integerKind == slang::ast::PredefinedIntegerType::Time &&
         !twoState && !type.isSigned()) {
-      result = slangir::TimeType::get(context);
+      result = ir::TimeType::get(context);
       break;
     }
     auto range = type.getFixedRange();
-    result = slangir::IntegralType::get(
-        context, type.getBitWidth(), type.isSigned(),
-        !twoState && type.isFourState(), range.left, range.right,
-        convertEnum(integer.integerKind));
+    result =
+        ir::IntegralType::get(context, type.getBitWidth(), type.isSigned(),
+                              !twoState && type.isFourState(), range.left,
+                              range.right, convertEnum(integer.integerKind));
     break;
   }
   case SK::ScalarType: {
     auto range = type.getFixedRange();
-    result = slangir::IntegralType::get(
+    result = ir::IntegralType::get(
         context, type.getBitWidth(), type.isSigned(),
         !twoState && type.isFourState(), range.left, range.right,
         convertEnum(type.as<slang::ast::ScalarType>().scalarKind));
@@ -457,13 +451,13 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
     const auto &floating = type.as<slang::ast::FloatingType>();
     switch (floating.floatKind) {
     case slang::ast::FloatingType::Real:
-      result = slangir::RealType::get(context);
+      result = ir::RealType::get(context);
       break;
     case slang::ast::FloatingType::ShortReal:
-      result = slangir::ShortRealType::get(context);
+      result = ir::ShortRealType::get(context);
       break;
     case slang::ast::FloatingType::RealTime:
-      result = slangir::RealtimeType::get(context);
+      result = ir::RealtimeType::get(context);
       break;
     }
     break;
@@ -473,8 +467,8 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
     std::string name = type.getHierarchicalPath();
     if (name.empty())
       name = ("$anon.enum." + std::to_string(enumeration.systemId));
-    result = slangir::EnumType::get(context, StringAttr::get(context, name),
-                                    convert(enumeration.baseType));
+    result = ir::EnumType::get(context, StringAttr::get(context, name),
+                               convert(enumeration.baseType));
     SmallVector<Attribute> values;
     SmallVector<Attribute> names;
     for (const slang::ast::EnumValueSymbol &value :
@@ -494,42 +488,42 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
   }
   case SK::PackedArrayType: {
     const auto &array = type.as<slang::ast::PackedArrayType>();
-    result = slangir::PackedArrayType::get(context, convert(array.elementType),
-                                           array.range.left, array.range.right);
+    result =
+        ir::RangedPackedArrayType::get(context, convert(array.elementType),
+                                       array.range.left, array.range.right);
     break;
   }
   case SK::FixedSizeUnpackedArrayType: {
     const auto &array = type.as<slang::ast::FixedSizeUnpackedArrayType>();
     result =
-        slangir::UnpackedArrayType::get(context, convert(array.elementType),
-                                        array.range.left, array.range.right);
+        ir::RangedUnpackedArrayType::get(context, convert(array.elementType),
+                                         array.range.left, array.range.right);
     break;
   }
   case SK::DynamicArrayType: {
     const auto &array = type.as<slang::ast::DynamicArrayType>();
-    result =
-        slangir::DynamicArrayType::get(context, convert(array.elementType));
+    result = ir::DynArrayType::get(context, convert(array.elementType));
     break;
   }
   case SK::DPIOpenArrayType: {
     const auto &array = type.as<slang::ast::DPIOpenArrayType>();
-    result = slangir::OpenArrayType::get(context, convert(array.elementType),
-                                         array.isPacked);
+    result = ir::OpenArrayType::get(context, convert(array.elementType),
+                                    array.isPacked);
     break;
   }
   case SK::AssociativeArrayType: {
     const auto &array = type.as<slang::ast::AssociativeArrayType>();
     Type indexType = array.indexType ? convert(*array.indexType)
-                                     : Type(slangir::UntypedType::get(context));
-    result = slangir::AssociativeArrayType::get(
-        context, convert(array.elementType), indexType,
-        array.hasWildcardIndexType());
+                                     : Type(ir::UntypedType::get(context));
+    result =
+        ir::AssocArrayType::get(context, indexType, convert(array.elementType),
+                                array.hasWildcardIndexType());
     break;
   }
   case SK::QueueType: {
     const auto &queue = type.as<slang::ast::QueueType>();
-    result = slangir::QueueType::get(context, convert(queue.elementType),
-                                     queue.maxBound);
+    result =
+        ir::QueueType::get(context, convert(queue.elementType), queue.maxBound);
     break;
   }
   case SK::PackedStructType:
@@ -617,51 +611,51 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
         }
       fields.push_back(DictionaryAttr::get(context, entries));
     }
-    result = slangir::AggregateType::get(
+    result = ir::SourceAggregateType::get(
         context, StringAttr::get(context, name), isPacked, isUnion, isTagged,
         isSigned, isFourState, isSoft, bitWidth, selectableWidth,
         bitstreamWidth, tagBits, ArrayAttr::get(context, fields));
     break;
   }
   case SK::ClassType: {
-    result = slangir::ClassHandleType::get(
+    result = ir::ClassHandleType::get(
         context, buildSymbolReference(type.as<slang::ast::ClassType>()));
     break;
   }
   case SK::CovergroupType: {
-    result = slangir::CovergroupHandleType::get(
+    result = ir::CovergroupHandleType::get(
         context, buildSymbolReference(type.as<slang::ast::CovergroupType>()));
     break;
   }
   case SK::VoidType:
-    result = slangir::VoidType::get(context);
+    result = ir::VoidType::get(context);
     break;
   case SK::NullType:
-    result = slangir::NullType::get(context);
+    result = ir::NullType::get(context);
     break;
   case SK::CHandleType:
-    result = slangir::ChandleType::get(context);
+    result = ir::ChandleType::get(context);
     break;
   case SK::StringType:
-    result = slangir::StringType::get(context);
+    result = ir::StringType::get(context);
     break;
   case SK::EventType:
-    result = slangir::EventType::get(context);
+    result = ir::EventType::get(context);
     break;
   case SK::UnboundedType:
-    result = slangir::UnboundedType::get(context);
+    result = ir::UnboundedType::get(context);
     break;
   case SK::TypeRefType:
-    result = slangir::TypeReferenceType::get(context);
+    result = ir::TypeReferenceType::get(context);
     break;
   case SK::UntypedType:
-    result = slangir::UntypedType::get(context);
+    result = ir::UntypedType::get(context);
     break;
   case SK::SequenceType:
-    result = slangir::SequenceType::get(context);
+    result = ir::SequenceType::get(context);
     break;
   case SK::PropertyType:
-    result = slangir::PropertyType::get(context);
+    result = ir::PropertyType::get(context);
     break;
   case SK::VirtualInterfaceType: {
     const auto &interface = type.as<slang::ast::VirtualInterfaceType>();
@@ -669,8 +663,8 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
         interface.modport ? interface.modport->name : std::string_view();
     SymbolRefAttr interfaceIdentity =
         getVirtualInterfaceIdentity(interface.iface.body, interface.iface);
-    result = slangir::VirtualInterfaceType::get(
-        context, interfaceIdentity, StringAttr::get(context, modport));
+    result = ir::VirtualInterfaceType::get(context, interfaceIdentity,
+                                           StringAttr::get(context, modport));
     break;
   }
   case SK::ErrorType:
@@ -679,7 +673,7 @@ Type SlangTypeConverter::convert(const slang::ast::Type &sourceType) {
     // definition. Preserve that unavailable type without treating it as an
     // error in the selected design. Invalid* nodes reached in elaborated
     // code are diagnosed separately by recordInvalidNode.
-    result = slangir::ErrorType::get(context, /*invalid=*/false);
+    result = ir::ErrorType::get(context, /*invalid=*/false);
     break;
   default:
     llvm_unreachable("unhandled canonical slang semantic type");

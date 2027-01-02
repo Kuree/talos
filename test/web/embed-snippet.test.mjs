@@ -19,7 +19,7 @@ assert.equal(sharedSnippet(link, 'markdown'), `[Open in the Talos playground](<$
 
 // The compile service already passes the defaults, whatever stage is open.
 assert.equal(embedArgs(DEFAULTS), '');
-assert.equal(embedArgs({ ...DEFAULTS, stage: 'slang' }), '');
+assert.equal(embedArgs({ ...DEFAULTS, stage: 'talos' }), '');
 const custom = {
   ...DEFAULTS,
   opt: '-O0',

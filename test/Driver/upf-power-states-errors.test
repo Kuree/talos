@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
 // IEEE 1801-2018 5.10/6.5: caught errors preserve command history, catalogs,
 // required functions, and -complete. Refinements cannot contradict or broaden

@@ -1,15 +1,15 @@
 // File lists, library search paths and files, and compilation units.
-// RUN: cd %S && talos -emit-slang --filelist driver_flags.f -I%S | FileCheck %s --check-prefix=FILELIST-ALIAS
-// RUN: talos -emit-slang -y %S/Inputs/library/search -Y .svlib %S/Inputs/library/search/top.sv | FileCheck %s --check-prefix=LIBRARY-SEARCH
-// RUN: talos -emit-slang -l %S/Inputs/library/explicit_library.sv %S/Inputs/library/explicit_top.sv | FileCheck %s --check-prefix=LIBRARY-FILE
-// RUN: not talos -emit-slang %S/Inputs/single_unit_define.sv %S/Inputs/single_unit_use.sv 2>&1 | FileCheck %s --check-prefix=SEPARATE-UNITS
-// RUN: talos -emit-slang --single-unit %S/Inputs/single_unit_define.sv %S/Inputs/single_unit_use.sv | FileCheck %s --check-prefix=SINGLE-UNIT
-// RUN: talos -emit-slang --single-unit --libraries-inherit-macros -l %S/Inputs/library/inherit_library.sv %S/Inputs/library/inherit_primary.sv | FileCheck %s --check-prefix=INHERIT-MACROS
+// RUN: cd %S && talos -emit-talos --filelist driver_flags.f -I%S | FileCheck %s --check-prefix=FILELIST-ALIAS
+// RUN: talos -emit-talos -y %S/Inputs/library/search -Y .svlib %S/Inputs/library/search/top.sv | FileCheck %s --check-prefix=LIBRARY-SEARCH
+// RUN: talos -emit-talos -l %S/Inputs/library/explicit_library.sv %S/Inputs/library/explicit_top.sv | FileCheck %s --check-prefix=LIBRARY-FILE
+// RUN: not talos -emit-talos %S/Inputs/single_unit_define.sv %S/Inputs/single_unit_use.sv 2>&1 | FileCheck %s --check-prefix=SEPARATE-UNITS
+// RUN: talos -emit-talos --single-unit %S/Inputs/single_unit_define.sv %S/Inputs/single_unit_use.sv | FileCheck %s --check-prefix=SINGLE-UNIT
+// RUN: talos -emit-talos --single-unit --libraries-inherit-macros -l %S/Inputs/library/inherit_library.sv %S/Inputs/library/inherit_primary.sv | FileCheck %s --check-prefix=INHERIT-MACROS
 
 // FILELIST-ALIAS: hierarchical_name = "driver_helper"
 // LIBRARY-SEARCH: name = "searched_library"
 // LIBRARY-FILE: name = "explicit_library"
 // SEPARATE-UNITS: error: unknown macro or compiler directive
-// SINGLE-UNIT: !slang.packed_array<9 : 0 x
+// SINGLE-UNIT: !talos.ranged_packed_array<9 : 0 x
 // INHERIT-MACROS: name = "inherited_library"
-// INHERIT-MACROS: !slang.packed_array<8 : 0 x
+// INHERIT-MACROS: !talos.ranged_packed_array<8 : 0 x

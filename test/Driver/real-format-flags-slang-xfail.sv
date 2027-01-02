@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos -emit-slang %s -o /dev/null
+// RUN: %talos -emit-talos %s -o /dev/null
 
 // IEEE 1800-2023 21.2.1.1: the real formats have the full formatting
 // capabilities of the C language, which include the + flag. Slang v12.2

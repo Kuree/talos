@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 23.11: an instance-targeted bind adds its instance to one
 // instance of the target definition and evaluates parameter actuals in that
@@ -18,8 +18,8 @@ module top;
 endmodule
 
 // Only the actuals of the two instances that top's definition declares.
-// SLANG-COUNT-2: slang.sv.source.parameter_actual
-// SLANG-NOT: slang.sv.source.parameter_actual
+// SLANG-COUNT-2: talos.sv.source.parameter_actual
+// SLANG-NOT: talos.sv.source.parameter_actual
 
 // The target's K, not the K of the scope with the bind directive.
 // CHECK: simulation.storage.decl {{[0-9]+}} in {{[0-9]+}} : i32 design hierarchy "top.one.tap.seen"

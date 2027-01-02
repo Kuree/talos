@@ -3,8 +3,8 @@
 // RUN: talos --upf %t/ports.upf -O0 --mlir-verify-each %t/design.sv -o %t.ports && %t.ports | FileCheck %s
 // RUN: talos --upf %t/nets.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.nets && %t.nets | FileCheck %s
 // RUN: talos --upf %t/reverse.upf -O3 --mlir-verify-each %t/design.sv -o %t.reverse && %t.reverse | FileCheck %s
-// RUN: not talos --upf %t/third.upf -emit-slang %t/design.sv -o %t.third 2>&1 | FileCheck %s --check-prefix=MULTI
-// RUN: not talos --upf %t/function.upf -emit-slang %t/design.sv -o %t.function 2>&1 | FileCheck %s --check-prefix=MULTI
+// RUN: not talos --upf %t/third.upf -emit-talos %t/design.sv -o %t.third 2>&1 | FileCheck %s --check-prefix=MULTI
+// RUN: not talos --upf %t/function.upf -emit-talos %t/design.sv -o %t.function 2>&1 | FileCheck %s --check-prefix=MULTI
 // RUN: talos --upf %t/abstract.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.abstract && %t.abstract | FileCheck %s
 // Explicit outside-design E can identify two physical source ports. Ordinary
 // associations and F cannot do so, and a third undeclared source stays distinct.

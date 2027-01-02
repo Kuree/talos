@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto vpi=full sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto vpi=full sim-opt-level=3' | FileCheck %s
 
 // IEEE 1800-2023 9.4.2: a change wakes a waiting process once. The two
 // clocked processes share one body, so a store in it has no single source

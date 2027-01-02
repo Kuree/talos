@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/legacy.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.legacy.mlir
-// RUN: talos --upf %t/modern.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.modern.mlir
+// RUN: talos --upf %t/legacy.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.legacy.mlir
+// RUN: talos --upf %t/modern.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.modern.mlir
 // RUN: FileCheck %s --check-prefix=ROOTS < %t.legacy.mlir
 // RUN: FileCheck %s --check-prefix=ROOTS < %t.modern.mlir
 // RUN: FileCheck %s --check-prefix=ALIASES < %t.legacy.mlir

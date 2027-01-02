@@ -2,11 +2,12 @@
 #ifdef TALOS_ENABLE_UPF
 #include "DesignAttributes.h"
 #include "talos/Dialect/NamedProcess.h"
-#include "talos/Dialect/Slang/SlangOps.h"
-#include "talos/Dialect/Slang/SlangTypes.h"
+#include "talos/Dialect/Talos/TalosOps.h"
+#include "talos/Dialect/Talos/TalosTypes.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -239,16 +240,16 @@ bool uninstantiated(Operation *op) {
 // Each index names an element of its dimension, rather than a flattened bit
 // position. Matching still uses Tcl's glob/regexp rules on selected names.
 std::optional<std::pair<int64_t, int64_t>> range(Type type) {
-  if (auto array = dyn_cast<slangir::PackedArrayType>(type))
+  if (auto array = dyn_cast<ir::RangedPackedArrayType>(type))
     return std::pair{array.getLeft(), array.getRight()};
-  if (auto array = dyn_cast<slangir::UnpackedArrayType>(type))
+  if (auto array = dyn_cast<ir::RangedUnpackedArrayType>(type))
     return std::pair{array.getLeft(), array.getRight()};
-  if (auto enumeration = dyn_cast<slangir::EnumType>(type)) {
+  if (auto enumeration = dyn_cast<ir::EnumType>(type)) {
     // Enum indexing is flat [width-1:0], even for an ascending or
     // multidimensional packed base (LRM 6.19 and 7.4.5).
     Type base = enumeration.getBaseType();
     uint64_t width = 1;
-    while (auto array = dyn_cast<slangir::PackedArrayType>(base)) {
+    while (auto array = dyn_cast<ir::RangedPackedArrayType>(base)) {
       uint64_t count =
           array.getLeft() >= array.getRight()
               ? uint64_t(array.getLeft()) - uint64_t(array.getRight())
@@ -259,7 +260,7 @@ std::optional<std::pair<int64_t, int64_t>> range(Type type) {
       width *= count + 1;
       base = array.getElementType();
     }
-    auto integer = dyn_cast<slangir::IntegralType>(base);
+    auto integer = dyn_cast<ir::IntegralType>(base);
     if (!integer || !integer.getWidth() ||
         width >
             uint64_t(std::numeric_limits<int64_t>::max()) / integer.getWidth())
@@ -267,23 +268,23 @@ std::optional<std::pair<int64_t, int64_t>> range(Type type) {
     width *= integer.getWidth();
     return std::pair{int64_t(width - 1), int64_t{0}};
   }
-  if (auto integer = dyn_cast<slangir::IntegralType>(type);
+  if (auto integer = dyn_cast<ir::IntegralType>(type);
       integer && integer.getWidth() > 1)
     return std::pair{integer.getLeft(), integer.getRight()};
-  if (auto aggregate = dyn_cast<slangir::AggregateType>(type);
+  if (auto aggregate = dyn_cast<ir::SourceAggregateType>(type);
       aggregate && aggregate.getIsPacked() && aggregate.getBitWidth() >= 1 &&
       aggregate.getBitWidth() <= uint64_t(std::numeric_limits<int64_t>::max()))
     return std::pair{int64_t(aggregate.getBitWidth() - 1), int64_t{0}};
   return std::nullopt;
 }
 Type elementType(Type type, ArrayAttr declared, unsigned stage) {
-  if (isa<slangir::EnumType>(type))
+  if (isa<ir::EnumType>(type))
     return {};
   if (declared && stage + 1 < declared.size())
     return cast<TypeAttr>(declared[stage + 1]).getValue();
-  if (auto array = dyn_cast<slangir::PackedArrayType>(type))
+  if (auto array = dyn_cast<ir::RangedPackedArrayType>(type))
     return array.getElementType();
-  if (auto array = dyn_cast<slangir::UnpackedArrayType>(type))
+  if (auto array = dyn_cast<ir::RangedUnpackedArrayType>(type))
     return array.getElementType();
   return {};
 }
@@ -353,25 +354,21 @@ std::string DesignQuery::Path::upf(size_t start) const {
 DesignQuery::DesignQuery(ModuleOp module) {
   SymbolTableCollection processSymbols;
   std::map<std::string, std::string> models;
-  module.walk([&](Operation *op) {
-    auto path = op->getAttrOfType<StringAttr>("hierarchical_name");
-    auto name = op->getAttrOfType<StringAttr>("name");
-    if (path && name &&
-        op->getName().getStringRef() == "slang.symbol.definition")
+  module.walk([&](ir::SVDefinitionSymbolOp op) {
+    auto path = op.getHierarchicalNameAttr();
+    auto name = op.getNameAttr();
+    if (path && name)
       models[path.str()] = name.str();
   });
   module.walk([&](Operation *op) {
     auto spelling = op->getAttrOfType<StringAttr>("hierarchical_name");
     if (!spelling || uninstantiated(op))
       return;
-    StringRef kind = op->getName().getStringRef();
-    bool scope = kind == "slang.symbol.instance" ||
-                 kind == "slang.symbol.generate_block";
-    bool object = scope || kind == "slang.symbol.net" ||
-                  kind == "slang.symbol.variable" ||
-                  kind == "slang.symbol.port" ||
-                  kind == "slang.symbol.statement_block";
-    if (kind == "slang.symbol.statement_block")
+    bool scope = isa<ir::SVInstanceSymbolOp, ir::SVGenerateBlockSymbolOp>(op);
+    bool object =
+        scope || isa<ir::SVNetSymbolOp, ir::SVVariableSymbolOp,
+                     ir::SVPortSymbolOp, ir::SVStatementBlockSymbolOp>(op);
+    if (isa<ir::SVStatementBlockSymbolOp>(op))
       namedBlocks.insert(spelling.str());
     if (object) {
       Path path = Path::fromHDL(spelling);
@@ -380,15 +377,16 @@ DesignQuery::DesignQuery(ModuleOp module) {
         scopes.emplace(spelling.str(), std::move(path));
     }
   });
-  module.walk([&](slangir::ProceduralBlockSymbolOp procedure) {
+  module.walk([&](ir::SVProceduralBlockSymbolOp procedure) {
     if (uninstantiated(procedure))
       return;
-    auto body = getNamedProcessBody<slangir::TimedStatementOp,
-                                    slangir::BlockStatementOp>(procedure);
+    auto body =
+        getNamedProcessBody<ir::SVTimedStatementOp, ir::SVBlockStatementOp>(
+            procedure);
     if (!body)
       return;
     auto declaration =
-        processSymbols.lookupSymbolIn<slangir::StatementBlockSymbolOp>(
+        processSymbols.lookupSymbolIn<ir::SVStatementBlockSymbolOp>(
             module, body.getBlockSymbolAttr());
     if (declaration &&
         declaration.getHierarchicalNameAttr() == body.getBlockPathAttr())
@@ -399,13 +397,14 @@ DesignQuery::DesignQuery(ModuleOp module) {
     if (!spelling || uninstantiated(op))
       return;
     auto kind =
-        llvm::StringSwitch<std::optional<Kind>>(op->getName().getStringRef())
-            .Case("slang.symbol.instance", Kind::Instance)
-            .Case("slang.symbol.port", Kind::Port)
-            .Case("slang.symbol.net", Kind::Net)
-            .Case("slang.symbol.variable", Kind::Net)
-            .Case("slang.symbol.statement_block", Kind::Process)
-            .Default(std::nullopt);
+        llvm::TypeSwitch<Operation *, std::optional<Kind>>(op)
+            .Case<ir::SVInstanceSymbolOp>([](auto) { return Kind::Instance; })
+            .Case<ir::SVPortSymbolOp>([](auto) { return Kind::Port; })
+            .Case<ir::SVNetSymbolOp, ir::SVVariableSymbolOp>(
+                [](auto) { return Kind::Net; })
+            .Case<ir::SVStatementBlockSymbolOp>(
+                [](auto) { return Kind::Process; })
+            .Default([](auto) { return std::nullopt; });
     if (!kind)
       return;
     if (*kind == Kind::Port)
@@ -487,8 +486,8 @@ Operation *DesignQuery::processBody(StringRef path) const {
   if (!procedure)
     return nullptr;
   auto body =
-      getNamedProcessBody<slangir::TimedStatementOp, slangir::BlockStatementOp>(
-          cast<slangir::ProceduralBlockSymbolOp>(procedure));
+      getNamedProcessBody<ir::SVTimedStatementOp, ir::SVBlockStatementOp>(
+          cast<ir::SVProceduralBlockSymbolOp>(procedure));
   return body ? body.getOperation() : nullptr;
 }
 bool DesignQuery::isNamedBlock(StringRef path) const {
@@ -679,7 +678,7 @@ int DesignQuery::find(Tcl_Interp *interp, Tcl_Size objc, Tcl_Obj *const objv[],
     else if (decl)
       if (auto name = decl->getAttrOfType<StringAttr>("hierarchical_name"))
         canonical = name.str();
-    bool port = !decl || isa<slangir::PortSymbolOp>(decl);
+    bool port = !decl || isa<ir::SVPortSymbolOp>(decl);
     std::string owner = attributes.instance(canonical);
     if (!traverseMacros) {
       bool hidden = attributes.insideLeaf(canonical, base);
@@ -688,7 +687,7 @@ int DesignQuery::find(Tcl_Interp *interp, Tcl_Size objc, Tcl_Obj *const objv[],
           !(port && !owner.empty() && !attributes.insideLeaf(owner, base)))
         return TCL_OK;
     }
-    bool eligible = port || (decl && isa<slangir::InstanceSymbolOp>(decl));
+    bool eligible = port || (decl && isa<ir::SVInstanceSymbolOp>(decl));
     if (eligible && leaves != Leaves::All &&
         (attributes.leaf(owner) != (leaves == Leaves::Only)))
       return TCL_OK;

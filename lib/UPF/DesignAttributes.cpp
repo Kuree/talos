@@ -1,7 +1,7 @@
 #include "DesignAttributes.h"
 #ifdef TALOS_ENABLE_UPF
 #include "PortAttributes.h"
-#include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -54,8 +54,7 @@ bool DesignAttributes::charge(size_t count) {
 }
 bool DesignAttributes::isInstance(StringRef path) const {
   auto found = objects.find(path.str());
-  return found != objects.end() &&
-         isa<slangir::InstanceSymbolOp>(found->second);
+  return found != objects.end() && isa<ir::SVInstanceSymbolOp>(found->second);
 }
 std::string DesignAttributes::model(StringRef path) const {
   std::string current = path.str();
@@ -184,7 +183,7 @@ LogicalResult DesignAttributes::seed(StringRef path, DictionaryAttr values,
   return success();
 }
 LogicalResult DesignAttributes::initialize() {
-  module.walk([&](slangir::DefinitionSymbolOp definition) {
+  module.walk([&](ir::SVDefinitionSymbolOp definition) {
     if (auto path = definition.getHierarchicalName())
       models.emplace(path->str(),
                      Model{definition, definition.getName()->str(), {}});

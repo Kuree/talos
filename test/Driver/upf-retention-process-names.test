@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // RUN: talos --upf %t/design.upf -O0 --mlir-verify-each %t/design.sv -o %t.o0 && %t.o0 | FileCheck %s
 // RUN: talos --upf %t/design.upf -O3 --mlir-verify-each %t/design.sv -o %t.o3 && %t.o3 | FileCheck %s

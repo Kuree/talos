@@ -1,6 +1,6 @@
 // RUN: talos --std=1800-2023 --top=top --vpi=read -O0 -emit-sim --mlir-print-debuginfo %s -o %t.read.mlir
 // RUN: env TALOS_TEST_INPUT=%t.read.mlir TALOS_TEST_VPI=read %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.CompilationUnitSymbolicTiming
-// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-slang --mlir-print-debuginfo %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=vpi=read opt-level=0' --mlir-print-debuginfo -o %t.imported.mlir
+// RUN: talos --std=1800-2023 --top=top --vpi=read -emit-talos --mlir-print-debuginfo %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=vpi=read opt-level=0' --mlir-print-debuginfo -o %t.imported.mlir
 // RUN: env TALOS_TEST_INPUT=%t.imported.mlir TALOS_TEST_VPI=read %obj_root/test/talos-design-database-dump-test --gtest_filter=GeneratedDesignDatabase.CompilationUnitSymbolicTiming
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 --execution-tier=bytecode -DEXECUTE %s -o %t.bytecode && %t.bytecode
 // RUN: talos --std=1800-2023 --top=top --vpi=full -O3 --execution-tier=native -DEXECUTE %s -o %t.native && %t.native

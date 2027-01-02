@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 stop-after=lowering' -o %t.sim.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 stop-after=lowering' -o %t.sim.mlir
 // RUN: talos-opt %t.sim.mlir --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-suspension)),encode-talos-sim-to-bytecode{vpi=off prune-native=true},simulation.design(talos-sim-optimize-native-regions),simulation.design(talos-sim-plan-native-partitions),convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir
 // RUN: FileCheck %s --implicit-check-not=schedule.gc.collect --implicit-check-not=runtime.gc.collect < %t.mlir
 // RUN: FileCheck %s --check-prefix=ROOTS < %t.mlir

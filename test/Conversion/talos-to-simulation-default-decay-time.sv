@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 E.2: `default_decay_time applies to trireg nets without a
 // declared decay time in the modules after it, until the next directive or

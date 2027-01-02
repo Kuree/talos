@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | not talos-opt --test-talos-native-backend='scheduler=eval' -o %t.eval 2>&1 | FileCheck %s --check-prefix=FORCED
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto fallback-report=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | not talos-opt --test-talos-native-backend='scheduler=eval' -o %t.eval 2>&1 | FileCheck %s --check-prefix=FORCED
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto fallback-report=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=FALLBACK < %t.trace
 // RUN: FileCheck %s < %t.mlir
 

@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // IEEE 1801-2018 5.11/6.50/8.3.2: exact implementation resource limits are
 // accepted; overflow errors are catchable and leave the previous edit intact.
 // Duplicates are legal selectors (5.9) and do not consume new selection slots.

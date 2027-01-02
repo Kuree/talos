@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=generic stop-after=lowering' | FileCheck %s --check-prefix=SIM
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=generic' -o %t.llvm.mlir
 // RUN: FileCheck %s --check-prefix=LLVM < %t.llvm.mlir

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=generic sim-opt-level=0 stop-after=lowering' -o %t
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=generic sim-opt-level=0 stop-after=lowering' -o %t
 // RUN: FileCheck %s --check-prefix=CUT < %t
 // RUN: talos-opt %t --test-talos-simulation-schedule-analysis=preemptions=true -o /dev/null 2>&1 | FileCheck %s --check-prefix=RANK
 

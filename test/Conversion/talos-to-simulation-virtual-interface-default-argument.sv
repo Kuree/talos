@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos --talos-sim-prepare | FileCheck %s
-// RUN: talos -DCALL_RECEIVER -emit-slang %s | not talos-opt --convert-slang-to-talos --talos-sim-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast --talos-sim-prepare | FileCheck %s
+// RUN: talos -DCALL_RECEIVER -emit-talos %s | not talos-opt --finalize-talos-ast --talos-sim-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL
 
 // IEEE 1800-2023 13.5.3: a default argument is evaluated in the scope containing
 // the subroutine declaration each time a call uses it. A virtual interface call

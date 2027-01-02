@@ -3,7 +3,7 @@
 // RUN: talos --help-hidden | FileCheck %s --check-prefix=HIDDEN-HELP
 
 // SHORT-HELP: OVERVIEW: Talos ahead-of-time SystemVerilog compiler
-// SHORT-HELP: -emit-slang
+// SHORT-HELP: -emit-talos
 // SHORT-HELP-DAG: --two-state
 // SHORT-HELP-DAG: --no-two-state-specialization
 // HIDDEN-HELP: -Xslang

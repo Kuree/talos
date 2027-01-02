@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang --std=1800-2017 %s | FileCheck %s --check-prefix=IEEE2017
-// RUN: talos -emit-slang --std=1800-2023 %s | FileCheck %s --check-prefix=IEEE2023
+// RUN: talos -emit-talos --std=1800-2017 %s | FileCheck %s --check-prefix=IEEE2017
+// RUN: talos -emit-talos --std=1800-2023 %s | FileCheck %s --check-prefix=IEEE2023
 
 // A time literal is a realtime value scaled to the current time unit.
 // Unlike IEEE 1800-2017 5.8 (round half away from zero), IEEE 1800-2023 5.8
@@ -11,8 +11,8 @@ module top;
   realtime half = 0.5ns;
 endmodule
 
-// IEEE2017: slang.expression.time_literal <{constant_value = "0.20000000000000001"
-// IEEE2017: slang.expression.time_literal <{constant_value = "0.10000000000000001"
+// IEEE2017: talos.sv.expression.time_literal <{constant_value = "0.20000000000000001"
+// IEEE2017: talos.sv.expression.time_literal <{constant_value = "0.10000000000000001"
 
-// IEEE2023: slang.expression.time_literal <{constant_value = "0.21000000000000002"
-// IEEE2023: slang.expression.time_literal <{constant_value = "0.050000000000000003"
+// IEEE2023: talos.sv.expression.time_literal <{constant_value = "0.21000000000000002"
+// IEEE2023: talos.sv.expression.time_literal <{constant_value = "0.050000000000000003"

@@ -1,11 +1,11 @@
-// RUN: talos -emit-slang -DCONVERSION %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CONVERSION
-// RUN: talos -emit-slang -DLIST %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LIST
-// RUN: talos -emit-slang -DDISABLE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DISABLE
-// RUN: talos -emit-slang -DINSIDE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INSIDE
-// RUN: talos -emit-slang -DTYPEDEF %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=TYPEDEF
-// RUN: talos -emit-slang -DENDPOINT %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=ENDPOINT
-// RUN: talos -emit-slang -DWIDE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=WIDE
-// RUN: talos -emit-slang -DCLOCKS %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOCKS
+// RUN: talos -emit-talos -DCONVERSION %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CONVERSION
+// RUN: talos -emit-talos -DLIST %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LIST
+// RUN: talos -emit-talos -DDISABLE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DISABLE
+// RUN: talos -emit-talos -DINSIDE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INSIDE
+// RUN: talos -emit-talos -DTYPEDEF %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=TYPEDEF
+// RUN: talos -emit-talos -DENDPOINT %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=ENDPOINT
+// RUN: talos -emit-talos -DWIDE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=WIDE
+// RUN: talos -emit-talos -DCLOCKS %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOCKS
 
 `ifdef CONVERSION
 // IEEE 1800-2023 9.4.2: a `logic` formal reads a `bit` actual through a conversion

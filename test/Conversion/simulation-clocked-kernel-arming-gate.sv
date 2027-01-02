@@ -1,5 +1,5 @@
 // RUN: talos -emit-sim %s -o - | talos-opt --pass-pipeline='builtin.module(simulation.design(talos-sim-arm-event-combinational,talos-sim-build-compute-graph,talos-sim-fuse-clocked-kernels{defer=true}))' | FileCheck %s
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 closed-executable=true timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 closed-executable=true timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 
 // IEEE 1800-2023 9.4.2: `always @(a or b or mem[0])` and `always @(c)` run
 // once their list first changes, and are armed from then on. Until both are

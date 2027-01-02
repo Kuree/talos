@@ -2,7 +2,7 @@
 // RUN: %split-file %s %t
 // RUN: talos --upf %t/design.upf -O0 --mlir-verify-each %t/design.sv -o %t.native && %t.native | FileCheck %s
 // RUN: talos --upf %t/design.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc && %t.bc | FileCheck %s
-// RUN: not talos --upf %t/mismatch.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=REQUIRED
+// RUN: not talos --upf %t/mismatch.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=REQUIRED
 // Genuine optional bindings inherit corresponding-function E while remaining
 // outside required. Unbound roles are independent abstractions, not ground.
 // Required usage is resolved before constraint-induced aliases.

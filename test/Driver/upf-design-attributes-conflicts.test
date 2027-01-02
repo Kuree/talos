@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/retry.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.retry | FileCheck %s
-// RUN: talos --upf %t/reverse.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.reverse | FileCheck %s
+// RUN: talos --upf %t/retry.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.retry | FileCheck %s
+// RUN: talos --upf %t/reverse.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.reverse | FileCheck %s
 // RUN: talos-opt %t.retry | FileCheck %s --check-prefix=IR
 // RUN: talos-opt %t.reverse | FileCheck %s --check-prefix=IR
 // Immediate commands validate the current highest definitions; a later

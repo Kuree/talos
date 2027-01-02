@@ -1,7 +1,7 @@
 // XFAIL: *
 // IEEE 1800-2023 13.4.3: each elaboration-time call initializes its local static variables.
 // Slang 12.2.0+0 warns that the initializer is skipped and returns 5 and 9.
-// RUN: talos --std=1800-2023 -emit-slang %s -o %t
+// RUN: talos --std=1800-2023 -emit-talos %s -o %t
 
 module top;
   function int add(int value);

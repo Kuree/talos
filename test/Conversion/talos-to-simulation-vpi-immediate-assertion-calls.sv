@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--lower-talos-to-sim=vpi=full opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 37.55 gives every immediate assertion an expr, and 37.59 lists

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 11.5.1, 11.4.12.1 and A.6.7.1 make part-select bounds,
 // replication counts and array pattern keys constant expressions, and 13.4.3 evaluates a constant

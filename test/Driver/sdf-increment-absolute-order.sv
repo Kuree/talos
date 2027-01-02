@@ -1,4 +1,4 @@
-// RUN: cd %S && talos -emit-slang %s -o %t.mlir
+// RUN: cd %S && talos -emit-talos %s -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 
 module sdf_order_cell(input wire source, output wire destination);

@@ -3,7 +3,7 @@
 // RUN: talos --upf %t/sets.upf -O0 --mlir-verify-each %t/design.sv -o %t.sets && %t.sets | FileCheck %s
 // RUN: talos --upf %t/nets.upf -O3 --mlir-verify-each %t/design.sv -o %t.nets && %t.nets | FileCheck %s
 // RUN: talos --upf %t/reverse.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.reverse && %t.reverse | FileCheck %s
-// RUN: talos --upf %t/sets.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir
+// RUN: talos --upf %t/sets.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir
 // RUN: talos-opt %t.mlir --normalize-upf-equivalences --resolve-upf-domains --canonicalize --cse --verify-each | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 6.16(c)/8.3.3(f): I alternatives compose without electrical
 // merging or catalog inheritance. A nested diamond shares one unbound child;

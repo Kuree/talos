@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=0 opt-level=0 closed-executable=false stop-after=lowering' --talos-sim-insert-gc-polls | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=0 opt-level=0 closed-executable=false stop-after=lowering' --talos-sim-insert-gc-polls | FileCheck %s
 
 // Handles live in an initial block across callees that collect at their own
 // polls: an allocating loop, a recursive builder, string churn, and a virtual

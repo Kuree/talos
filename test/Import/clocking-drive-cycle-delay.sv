@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s 2>/dev/null | FileCheck %s
+// RUN: talos -emit-talos %s 2>/dev/null | FileCheck %s
 
 // IEEE 1800-2023 14.16: the cycle delay on the right-hand side of a
 // synchronous drive counts cycles of the target clockvar's own clocking
@@ -15,8 +15,8 @@ module top;
   end
 endmodule
 
-// CHECK: slang.timing.cycle_delay <{node_id =
-// CHECK-NEXT: slang.expression.integer_literal <{constant_value = "2"
+// CHECK: talos.sv.timing.cycle_delay <{node_id =
+// CHECK-NEXT: talos.sv.expression.integer_literal <{constant_value = "2"
 // CHECK-NEXT: {{^ *}}}{{$}}
 // CHECK-NEXT: {{^ *}}}{{$}}
-// CHECK: slang.timing.cycle_delay <{{.*}}> attributes {clocking_event_edge = 0 : i32, clocking_event_monitor, clocking_event_path = "top.dcb"
+// CHECK: talos.sv.timing.cycle_delay <{{.*}}> attributes {clocking_event_edge = 0 : i32, clocking_event_monitor, clocking_event_path = "top.dcb"

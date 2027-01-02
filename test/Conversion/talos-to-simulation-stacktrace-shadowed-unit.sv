@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/a.sv %t/b.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %t/a.sv %t/b.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // Both compilation units declare f, so one f has a private shadow component
 // in its compiler path (ClassPath.h). $stacktrace (IEEE 1800-2023 20.17.2)

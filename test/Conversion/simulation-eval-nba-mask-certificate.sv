@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 clocked-kernels=off' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 6.3.1, 10.4.2, 11.5.1: a partial known write leaves
 // X/Z outside its mask. A persistent destination certificate must inspect

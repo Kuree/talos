@@ -1,11 +1,11 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=TWICE
-// RUN: talos -emit-slang -DSAMPLED %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=SAMPLED
-// RUN: talos -emit-slang -DPARTIAL %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=PARTIAL
-// RUN: talos --coverage=toggle -emit-slang -DSAMPLED %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=TOGGLE
-// RUN: talos -emit-slang -DCHAIN %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CHAIN
-// RUN: talos -emit-slang -DCASCADE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CASCADE
-// RUN: talos -emit-slang -DCYCLE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CYCLE
-// RUN: talos -emit-slang -DONCE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=ONCE
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=TWICE
+// RUN: talos -emit-talos -DSAMPLED %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=SAMPLED
+// RUN: talos -emit-talos -DPARTIAL %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=PARTIAL
+// RUN: talos --coverage=toggle -emit-talos -DSAMPLED %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=TOGGLE
+// RUN: talos -emit-talos -DCHAIN %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CHAIN
+// RUN: talos -emit-talos -DCASCADE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CASCADE
+// RUN: talos -emit-talos -DCYCLE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=CYCLE
+// RUN: talos -emit-talos -DONCE %s | talos-opt --test-talos-native-backend='stop-after=graph' | FileCheck %s --check-prefix=ONCE
 
 // Each clock, two NBAs write `c` and leave its value unchanged:
 // c <= c + 1 and then c <= c are performed in that order (IEEE 1800-2023

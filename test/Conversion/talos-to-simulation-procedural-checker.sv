@@ -1,10 +1,10 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=MARK
-// RUN: talos -emit-slang -DGENERATE %s | FileCheck %s --check-prefix=GENERATE
-// RUN: talos -emit-slang -DINFER %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INFER
-// RUN: talos -emit-slang -DLOOP %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LOOP
-// RUN: talos -emit-slang -DVPICLOCKS %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK
-// RUN: talos -emit-slang -DVPICLOCKS %s | talos-opt --convert-slang-to-talos '--test-talos-edit-attributes=has=simulation.vpi_assertion_clock_origin remove=simulation.vpi_assertion_clock_origin' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK --implicit-check-not='selector = 649'
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=MARK
+// RUN: talos -emit-talos -DGENERATE %s | FileCheck %s --check-prefix=GENERATE
+// RUN: talos -emit-talos -DINFER %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INFER
+// RUN: talos -emit-talos -DLOOP %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=LOOP
+// RUN: talos -emit-talos -DVPICLOCKS %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK
+// RUN: talos -emit-talos -DVPICLOCKS %s | talos-opt --finalize-talos-ast '--test-talos-edit-attributes=has=simulation.vpi_assertion_clock_origin remove=simulation.vpi_assertion_clock_origin' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=VPICLOCK --implicit-check-not='selector = 649'
 
 // IEEE 1800-2023 17.3, 17.4: a procedural checker instance's procedures run at
 // every time step, on the clock of the instantiation when a formal infers it,

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--lower-talos-to-sim=vpi=read opt-level=0' | FileCheck %s
 
 module top;

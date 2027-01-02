@@ -1,4 +1,3 @@
-add_subdirectory(Slang)
 add_subdirectory(Talos)
 add_subdirectory(Coverage)
 add_subdirectory(DPI)

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2> %t.diag
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2> %t.diag
 // RUN: FileCheck %s < %t.diag
 // RUN: FileCheck %s --check-prefix=CLOSED < %t.diag
 

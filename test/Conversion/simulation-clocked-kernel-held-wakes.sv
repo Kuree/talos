@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
 
 // IEEE 1800-2023 4.5, 4.6(b), 4.7: the posedge kernel stores `q`, the wide
 // `wq` and the array element `mem[a]` directly, which performs their NBA

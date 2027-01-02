@@ -5,18 +5,6 @@
 
 include "mlir/Pass/PassBase.td"
 
-def ConvertSlangToTalosPass
-    : Pass<"convert-slang-to-talos", "mlir::ModuleOp"> {
-  let summary = "Convert elaborated Slang IR to Talos semantic IR";
-  let description = [{
-    Converts every Slang operation and type to its Talos counterpart. Fails if
-    any Slang operation or type remains.
-  }];
-  let dependentDialects = [
-    "talos::ir::TalosDialect"
-  ];
-}
-
 def TalosSimPrepareInventoryPass
     : Pass<"talos-sim-prepare-inventory", "mlir::ModuleOp"> {
   let summary = "Validate semantic IR and record frontend facts for design lowering";

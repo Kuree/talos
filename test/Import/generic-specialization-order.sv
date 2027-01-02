@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s -o %t.first.mlir
-// RUN: talos -emit-slang %s -o %t.second.mlir
+// RUN: talos -emit-talos %s -o %t.first.mlir
+// RUN: talos -emit-talos %s -o %t.second.mlir
 // RUN: diff %t.first.mlir %t.second.mlir
 // RUN: FileCheck %s < %t.first.mlir
 
@@ -25,8 +25,8 @@ endmodule
 // Slang's generic specialization map is hash-ordered, and its ordinary type
 // printer spells both nominal parameters as just "T". The importer must use
 // the package-qualified nominal identity to produce stable specialization IDs.
-// CHECK-LABEL: slang.symbol.generic_class_def
-// CHECK: slang.type.class_type
-// CHECK: slang.symbol.type_parameter {{.*}}semantic_type = !slang.class_handle<{{[^>]*}}.p1::{{[^>]*}}.T>
-// CHECK: slang.type.class_type
-// CHECK: slang.symbol.type_parameter {{.*}}semantic_type = !slang.class_handle<{{[^>]*}}.p2::{{[^>]*}}.T>
+// CHECK-LABEL: talos.sv.symbol.generic_class_def
+// CHECK: talos.sv.type.class_type
+// CHECK: talos.sv.symbol.type_parameter {{.*}}semantic_type = !talos.class_handle<{{[^>]*}}.p1::{{[^>]*}}.T>
+// CHECK: talos.sv.type.class_type
+// CHECK: talos.sv.symbol.type_parameter {{.*}}semantic_type = !talos.class_handle<{{[^>]*}}.p2::{{[^>]*}}.T>

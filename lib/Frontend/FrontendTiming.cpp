@@ -1242,8 +1242,8 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
     hasCondition.push_back(argument.condition != nullptr);
     expressionChildren.push_back(argument.expr ? nextChild++ : -1);
     conditionChildren.push_back(argument.condition ? nextChild++ : -1);
-    edges.push_back(slangir::EdgeKindAttr::get(builder.getContext(),
-                                               convertEnum(argument.edge)));
+    edges.push_back(ir::EdgeKindAttr::get(builder.getContext(),
+                                          convertEnum(argument.edge)));
     SmallVector<Attribute> encoded;
     encoded.reserve(argument.edgeDescriptors.size());
     uint32_t descriptorMask = 0;
@@ -1274,13 +1274,12 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
       // IEEE 1800-2023 31.5 treats Z as X in transition descriptors.
       // Canonical sets keep their standard-edge spelling; proper subsets
       // freeze their six classes into the existing clock-entry edge word.
-      effectiveEdge = descriptorMask == 0x23
-                          ? static_cast<int32_t>(slangir::EdgeKind::PosEdge)
-                      : descriptorMask == 0x1c
-                          ? static_cast<int32_t>(slangir::EdgeKind::NegEdge)
-                      : descriptorMask == 0x3f
-                          ? static_cast<int32_t>(slangir::EdgeKind::BothEdges)
-                          : static_cast<int32_t>(0x100 | descriptorMask);
+      effectiveEdge =
+          descriptorMask == 0x23   ? static_cast<int32_t>(ir::EdgeKind::Posedge)
+          : descriptorMask == 0x1c ? static_cast<int32_t>(ir::EdgeKind::Negedge)
+          : descriptorMask == 0x3f
+              ? static_cast<int32_t>(ir::EdgeKind::Both)
+              : static_cast<int32_t>(0x100 | descriptorMask);
     }
     effectiveEdges.push_back(effectiveEdge);
     conditionPredicates.push_back(classifyCondition(argument.condition));
@@ -1489,12 +1488,12 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
   }
   bool controlledEdge =
       hasRequiredArguments &&
-      (effectiveEdges[0] == static_cast<int32_t>(slangir::EdgeKind::PosEdge) ||
-       effectiveEdges[0] == static_cast<int32_t>(slangir::EdgeKind::NegEdge) ||
+      (effectiveEdges[0] == static_cast<int32_t>(ir::EdgeKind::Posedge) ||
+       effectiveEdges[0] == static_cast<int32_t>(ir::EdgeKind::Negedge) ||
        oppositeEdgeDefined ||
-       (period && (effectiveEdges[0] ==
-                       static_cast<int32_t>(slangir::EdgeKind::BothEdges) ||
-                   customControlledEdge)));
+       (period &&
+        (effectiveEdges[0] == static_cast<int32_t>(ir::EdgeKind::Both) ||
+         customControlledEdge)));
   bool nonnegativeTimes =
       llvm::all_of(llvm::zip_equal(timeFs, isTime), [](auto valueAndTime) {
         auto [value, time] = valueAndTime;
@@ -1548,8 +1547,8 @@ void SlangASTImporter::addSystemTimingCheckAttributes(
       ((period || width) || arguments[1].expr) && representableConditions &&
       representableEvents && noChangeReference &&
       (!(period || width) || controlledEdge) &&
-      (!width || effectiveEdges[0] !=
-                     static_cast<int32_t>(slangir::EdgeKind::BothEdges)) &&
+      (!width ||
+       effectiveEdges[0] != static_cast<int32_t>(ir::EdgeKind::Both)) &&
       (!(timeSkew || fullSkew) || (eventBased && remainActive)) &&
       !unsupportedCombinedOption) {
     attrs.set(sim::metadata::BasicTimingCheck::getNameStr(),

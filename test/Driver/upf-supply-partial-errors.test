@@ -6,7 +6,7 @@
 // RUN: not %t.o3 2>&1 | FileCheck %s
 // RUN: talos --upf %t/design.upf -O0 --execution-tier=bytecode %t/design.sv -o %t.bc
 // RUN: not %t.bc 2>&1 | FileCheck %s
-// RUN: not talos --upf %t/design.upf -emit-slang %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
+// RUN: not talos --upf %t/design.upf -emit-talos %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
 // IEEE 1801-2018 11.2.3.3.6: unsuccessful writes record errors only on
 // executed paths, return false, and preserve both supply fields and RTL.
 // CHECK-COUNT-12: UPF supply control failed for

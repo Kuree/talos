@@ -1,7 +1,7 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DEVENT %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=EVENT
-// RUN: talos -emit-slang -DVARIABLE %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=VARIABLE
-// RUN: talos -emit-slang -DREAD %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=VARIABLE
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DEVENT %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=EVENT
+// RUN: talos -emit-talos -DVARIABLE %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=VARIABLE
+// RUN: talos -emit-talos -DREAD %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=VARIABLE
 
 // IEEE 1800-2023 16.10, F.6.1: what a sequence of fixed length assigns to a local
 // output one tick before its end point flows out of `.triggered` as the expression's

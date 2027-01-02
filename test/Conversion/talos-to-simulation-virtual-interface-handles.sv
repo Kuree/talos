@@ -1,11 +1,11 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DINPUT_SKEW=#0 %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-ZERO
-// RUN: talos -emit-slang -DINPUT_SKEW=negedge %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-EDGE
-// RUN: talos -emit-slang -DINPUT_SKEW=#2 %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-SKEW
-// RUN: talos -emit-slang -DOUTPUT_SKEW=negedge %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=OUTPUT-EDGE
-// RUN: talos -emit-slang -DPROGRAM %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=PROGRAM
-// RUN: talos -emit-slang -DNET_OUTPUT %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=NET-OUTPUT
-// RUN: talos -emit-slang -DCLOCK_IFF %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=IFF
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DINPUT_SKEW=#0 %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-ZERO
+// RUN: talos -emit-talos -DINPUT_SKEW=negedge %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-EDGE
+// RUN: talos -emit-talos -DINPUT_SKEW=#2 %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INPUT-SKEW
+// RUN: talos -emit-talos -DOUTPUT_SKEW=negedge %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=OUTPUT-EDGE
+// RUN: talos -emit-talos -DPROGRAM %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=PROGRAM
+// RUN: talos -emit-talos -DNET_OUTPUT %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=NET-OUTPUT
+// RUN: talos -emit-talos -DCLOCK_IFF %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=IFF
 
 // Two instances of one interface share the handle type that both virtual
 // interfaces (one through the phy modport) are declared with. Each instance

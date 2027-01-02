@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos -o %t.talos.mlir
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast -o %t.talos.mlir
 // RUN: %if z3 %{ talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' -o %t %}
 // RUN: %if z3 %{ FileCheck %s --check-prefix=DEFINITION < %t %}
 // RUN: %if z3 %{ FileCheck %s --check-prefix=COMPOSE-FALLBACK < %t %}

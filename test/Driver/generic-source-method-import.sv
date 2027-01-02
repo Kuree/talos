@@ -1,4 +1,4 @@
-// RUN: talos --std=1800-2023 -emit-slang %s -o /dev/null
+// RUN: talos --std=1800-2023 -emit-talos %s -o /dev/null
 // RUN: talos --std=1800-2023 -emit-talos %s -o /dev/null
 
 // Source inventory must not bind dependent method signatures or bodies in

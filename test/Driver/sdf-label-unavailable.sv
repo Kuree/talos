@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && not talos --std=1800-2023 -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s
+// RUN: cd %t && not talos --std=1800-2023 -emit-talos input.sv -o /dev/null 2>&1 | FileCheck %s
 // CHECK: label.sdf:3:22: error: specparam 'B' has no known value after this SDF LABEL
 
 //--- input.sv

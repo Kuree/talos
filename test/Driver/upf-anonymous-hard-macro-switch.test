@@ -4,7 +4,7 @@
 // RUN: talos --upf %t/design.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc && %t.bc | FileCheck %s
 // RUN: talos --upf %t/design.upf -DDELAYED -O3 --mlir-verify-each %t/design.sv -o %t.delayed && %t.delayed | FileCheck %s
 // RUN: talos --upf %t/design.upf -DDELAYED -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.delayed-bc && %t.delayed-bc | FileCheck %s
-// RUN: talos --upf %t/design.upf -emit-slang %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
+// RUN: talos --upf %t/design.upf -emit-talos %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
 // RUN: talos --upf %t/design.upf --target=wasm32 -O3 --execution-tier=native --mlir-verify-each -c %t/design.sv -o %t.wasm && %llvm_dist/bin/llvm-readobj --file-headers %t.wasm | FileCheck %s --check-prefix=WASM
 // Share the computed primary without a second switch writer. Published loss
 // and pending NBA cancellation must agree for parent and anonymous storage;

@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
-// RUN: not talos -DERRORS -emit-slang %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: talos -emit-talos %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
+// RUN: not talos -DERRORS -emit-talos %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ERROR
 
 // A doubtful declaration of a module path gets one line, without the source text
 // and without a second position. Other diagnostics keep both.

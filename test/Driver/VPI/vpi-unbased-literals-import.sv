@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o - | FileCheck %s
+// RUN: talos -emit-talos %s -o - | FileCheck %s
 // RUN: talos -emit-talos %s -o - | FileCheck %s
 module top;
   logic [7:0] ones, xs;

@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // 6.41's specific dot rules differ: elements '.' means contextual design top,
 // models '.' means current model. Scoped load changes design top and restores

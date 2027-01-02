@@ -1,5 +1,5 @@
 #include "ControlReference.h"
-#include "talos/Dialect/Slang/SlangTypes.h"
+#include "talos/Dialect/Talos/TalosTypes.h"
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -21,11 +21,11 @@ bool index(StringRef spelling, int64_t &value) {
 std::optional<unsigned> packedWidth(Type type) {
   uint64_t width = 1;
   while (true) {
-    if (auto enumeration = dyn_cast_or_null<slangir::EnumType>(type)) {
+    if (auto enumeration = dyn_cast_or_null<ir::EnumType>(type)) {
       type = enumeration.getBaseType();
       continue;
     }
-    if (auto array = dyn_cast_or_null<slangir::PackedArrayType>(type)) {
+    if (auto array = dyn_cast_or_null<ir::RangedPackedArrayType>(type)) {
       uint64_t span = distance(array.getLeft(), array.getRight());
       if (span >= 4096 || width > 4096 / (span + 1))
         return std::nullopt;
@@ -33,7 +33,7 @@ std::optional<unsigned> packedWidth(Type type) {
       type = array.getElementType();
       continue;
     }
-    auto integral = dyn_cast_or_null<slangir::IntegralType>(type);
+    auto integral = dyn_cast_or_null<ir::IntegralType>(type);
     if (!integral || !integral.getWidth() || width > 4096 / integral.getWidth())
       return std::nullopt;
     return width * integral.getWidth();
@@ -93,15 +93,15 @@ ControlReference::select(StringRef selectors,
     selectors = selectors.drop_front(close + 1);
     Type type = cast<TypeAttr>(types[stage]).getValue();
     int64_t declaredLeft, declaredRight;
-    if (auto array = dyn_cast<slangir::PackedArrayType>(type)) {
+    if (auto array = dyn_cast<ir::RangedPackedArrayType>(type)) {
       declaredLeft = array.getLeft();
       declaredRight = array.getRight();
-    } else if (isa<slangir::EnumType>(type)) {
+    } else if (isa<ir::EnumType>(type)) {
       // IEEE 1801-2018 5.4 inherits enum's flat SV bit-vector range,
       // independently of the underlying base type's declared bounds.
       declaredLeft = width - 1;
       declaredRight = 0;
-    } else if (auto integral = dyn_cast<slangir::IntegralType>(type);
+    } else if (auto integral = dyn_cast<ir::IntegralType>(type);
                integral && integral.getWidth() > 1) {
       declaredLeft = integral.getLeft();
       declaredRight = integral.getRight();

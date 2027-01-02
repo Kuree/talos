@@ -1,4 +1,4 @@
-// RUN: talos --coverage=functional -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos --coverage=functional -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 19.6.1.3: a cross defines CrossValType and CrossQueueType for
 // its bin functions. They have no VPI object, so a local of those types records

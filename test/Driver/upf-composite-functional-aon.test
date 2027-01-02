@@ -2,8 +2,8 @@
 // RUN: %split-file %s %t
 // RUN: talos --upf %t/unbound.upf -O3 --mlir-verify-each %t/design.sv -o %t.native && %t.native | FileCheck %s
 // RUN: talos --upf %t/unbound.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc && %t.bc | FileCheck %s
-// RUN: not talos --upf %t/conflict.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
-// RUN: not talos --upf %t/functional.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=INITIAL
+// RUN: not talos --upf %t/conflict.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: not talos --upf %t/functional.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=INITIAL
 // RUN: talos --upf %t/unbound.upf -DWRITE -O3 --mlir-verify-each %t/design.sv -o %t.protected
 // RUN: not %t.protected 2>&1 | FileCheck %s --check-prefix=PROTECTED
 // An anonymous retention source is already constrained FULL_ON/read-only.

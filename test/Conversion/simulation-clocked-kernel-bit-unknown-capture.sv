@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang
+// RUN: talos -emit-talos %s -o %t.slang
 // RUN: talos-opt %t.slang --test-talos-native-backend='scheduler=eval sim-opt-level=3' | FileCheck %s --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('
 
 // IEEE 1800-2023 4.9.4, 10.4.2, 11.5.1: reconstructing a scalar capture

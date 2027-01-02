@@ -1,8 +1,8 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && %test-talos --test-max-sdf-cache-entries=8 -emit-slang design.sv -o - | FileCheck %s
+// RUN: cd %t && %test-talos --test-max-sdf-cache-entries=8 -emit-talos design.sv -o - | FileCheck %s
 
 // The cache bounds retained files. The last file still sets the delay (32.6).
-// CHECK: slang.symbol.timing_path
+// CHECK: talos.sv.symbol.timing_path
 // CHECK-SAME: timing_delay_fs = array<i64: 3>
 
 //--- design.sv

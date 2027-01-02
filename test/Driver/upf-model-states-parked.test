@@ -1,7 +1,7 @@
 # REQUIRES: upf
 # XFAIL: *
 # RUN: %split-file %s %t
-# RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/out.mlir
+# RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o %t/out.mlir
 
 # Model and inherited instance power states are parked for 0.4.0.
 # IEEE 1801-2018 6.5.1 permits these catalogs.

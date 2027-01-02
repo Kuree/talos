@@ -1,6 +1,6 @@
-// RUN: not talos -emit-slang %s 2>&1 | FileCheck %s
-// RUN: talos -emit-slang -Wno-unsized-concat %s -o /dev/null
-// RUN: talos -emit-slang -DSIZED %s -o /dev/null
+// RUN: not talos -emit-talos %s 2>&1 | FileCheck %s
+// RUN: talos -emit-talos -Wno-unsized-concat %s -o /dev/null
+// RUN: talos -emit-talos -DSIZED %s -o /dev/null
 
 // IEEE 1800-2023 11.4.12: unsized constants are not allowed in concatenations.
 // -Wno-unsized-concat restores slang's guessed width for existing sources.

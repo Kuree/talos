@@ -1,6 +1,6 @@
 # REQUIRES: upf
-# RUN: talos --upf-assume-powered-inputs --upf %S/Inputs/upf/custom-library.upf -emit-slang --mlir-print-debuginfo %S/Inputs/upf/design.sv -o - | FileCheck %s --check-prefix=IMPORT
-# RUN: not talos --upf-assume-powered-inputs --upf %S/Inputs/upf/custom-library-error.upf -emit-slang %S/Inputs/upf/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
+# RUN: talos --upf-assume-powered-inputs --upf %S/Inputs/upf/custom-library.upf -emit-talos --mlir-print-debuginfo %S/Inputs/upf/design.sv -o - | FileCheck %s --check-prefix=IMPORT
+# RUN: not talos --upf-assume-powered-inputs --upf %S/Inputs/upf/custom-library-error.upf -emit-talos %S/Inputs/upf/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
 # IEEE 1801-2018 5.1/5.11: custom packages, version errors and procedure stacks.
 # IMPORT: custom Tcl package imported and executed
 # IMPORT: upf.domain @upf_test.Imported elements ["upf_test.dut"] power {{@[^ ]+}} on

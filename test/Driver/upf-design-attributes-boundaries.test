@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/late.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.late | FileCheck %s --check-prefix=LATE
-// RUN: talos --upf %t/early.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.early | FileCheck %s --check-prefix=EARLY
-// RUN: talos --upf %t/scoped.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.scoped | FileCheck %s --check-prefix=SCOPED
+// RUN: talos --upf %t/late.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.late | FileCheck %s --check-prefix=LATE
+// RUN: talos --upf %t/early.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.early | FileCheck %s --check-prefix=EARLY
+// RUN: talos --upf %t/scoped.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.scoped | FileCheck %s --check-prefix=SCOPED
 // Late classification checks persistent intent against its original UPF
 // context. Visiting a scope alone leaves no persistent reference. A scoped
 // load's child authority is distinct from set_scope in an ancestor context.

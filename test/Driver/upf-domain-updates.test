@@ -5,7 +5,7 @@
 // RUN: %t.exe | FileCheck %s
 // RUN: talos --upf %t/base.upf --upf %t/update.upf -O0 --execution-tier=bytecode %t/design.sv -o %t.bc
 // RUN: %t.bc | FileCheck %s
-// RUN: talos --upf %t/base.upf --upf %t/update.upf -emit-slang %t/design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: talos --upf %t/base.upf --upf %t/update.upf -emit-talos %t/design.sv -o - | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 5.9/5.10/6.20: elements aggregate idempotently; a later
 // file can complete the base. Failed updates preserve the old extent, handle
 // functions/catalogs, and electrical associations. Empty strategies create no

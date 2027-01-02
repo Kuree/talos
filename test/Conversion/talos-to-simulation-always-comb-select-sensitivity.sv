@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos -o %t.talos.mlir
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast -o %t.talos.mlir
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 9.2.2.2.1(b) excludes from an always_comb's implicit

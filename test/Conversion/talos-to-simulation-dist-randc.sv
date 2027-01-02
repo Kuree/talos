@@ -1,9 +1,9 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/dist.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\"}"' '--lower-talos-to-sim=opt-level=0' -o %t/dist.mlir
+// RUN: talos -emit-talos %t/dist.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\"}"' '--lower-talos-to-sim=opt-level=0' -o %t/dist.mlir
 // RUN: FileCheck %s --check-prefix=DIST < %t/dist.mlir
 // RUN: talos-opt %t/dist.mlir '--encode-talos-sim-to-bytecode=vpi=off' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
-// RUN: talos -emit-slang %t/dist-signed.sv | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DIST-SIGNED
-// RUN: talos -emit-slang %t/randc.sv | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\"}"' '--lower-talos-to-sim=opt-level=0' -o %t/randc.mlir
+// RUN: talos -emit-talos %t/dist-signed.sv | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DIST-SIGNED
+// RUN: talos -emit-talos %t/randc.sv | talos-opt --finalize-talos-ast '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\"}"' '--lower-talos-to-sim=opt-level=0' -o %t/randc.mlir
 // RUN: FileCheck %s --check-prefix=RANDC --check-prefix=%if compiled-sampler %{RANDC-PLAN%} %else %{RANDC-FALLBACK%} < %t/randc.mlir
 // RUN: talos-opt %t/randc.mlir '--encode-talos-sim-to-bytecode=vpi=off' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=RANDC-NATIVE --check-prefix=%if compiled-sampler %{RANDC-NATIVE-PLAN%} %else %{RANDC-NATIVE-FALLBACK%}
 

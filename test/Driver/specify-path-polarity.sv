@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: FileCheck %s --check-prefix=SLANG < %t.slang.mlir
 // RUN: talos -emit-talos %s -o %t.talos.mlir
 // RUN: FileCheck %s --check-prefix=TALOS < %t.talos.mlir

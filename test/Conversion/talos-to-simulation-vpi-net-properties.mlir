@@ -1,6 +1,6 @@
 // RUN: %split-file %s %t
 // RUN: talos-opt %t/topology.mlir '--lower-talos-to-sim=opt-level=0 early-symbol-dce=false' | FileCheck %s
-// RUN: talos-opt %t/slang.mlir --convert-slang-to-talos | FileCheck %s --check-prefix=SLANG
+// RUN: talos-opt %t/slang.mlir --finalize-talos-ast | FileCheck %s --check-prefix=SLANG
 // RUN: talos-opt %t/missing-definition.mlir '--lower-talos-to-sim=opt-level=0 early-symbol-dce=false' | FileCheck %s --check-prefix=MISSING
 
 //--- topology.mlir
@@ -321,22 +321,22 @@ module {
 //--- slang.mlir
 
 module {
-  slang.symbol.root @root <{hierarchical_name = "$root", node_id = 0 : i64
+  talos.sv.symbol.root @root <{hierarchical_name = "$root", node_id = 0 : i64
   }> {
-    slang.symbol.net @scalared <{expansion_hint = 2 : i32,
+    talos.sv.symbol.net @scalared <{expansion_hint = 2 : i32,
         hierarchical_name = "top.scalared", is_implicit = false,
         name = "scalared", net_kind = 1 : i32, node_id = 1 : i64,
-        semantic_type = !slang.integral<4, false, true, 3 : 0, generic>
+        semantic_type = !talos.integral<4, false, true, 3 : 0, generic>
     }> {}
-    slang.symbol.net @vectored <{expansion_hint = 1 : i32,
+    talos.sv.symbol.net @vectored <{expansion_hint = 1 : i32,
         hierarchical_name = "top.vectored", is_implicit = false,
         name = "vectored", net_kind = 1 : i32, node_id = 2 : i64,
-        semantic_type = !slang.integral<4, false, true, 3 : 0, generic>
+        semantic_type = !talos.integral<4, false, true, 3 : 0, generic>
     }> {}
-    slang.symbol.net @default <{hierarchical_name = "top.default",
+    talos.sv.symbol.net @default <{hierarchical_name = "top.default",
         is_implicit = false, name = "default", net_kind = 1 : i32,
         node_id = 3 : i64,
-        semantic_type = !slang.integral<4, false, true, 3 : 0, generic>
+        semantic_type = !talos.integral<4, false, true, 3 : 0, generic>
     }> {}
   }
 }

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto' -o %t.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto' -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 
 // An NBA update is an update event for every waiter on the root (IEEE

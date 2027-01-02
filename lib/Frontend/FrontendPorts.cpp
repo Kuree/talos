@@ -11,11 +11,11 @@ using namespace mlir;
 
 namespace talos::frontend {
 
-slangir::PortConnectionKind SlangASTImporter::getConnectionProvenance(
+ir::SVPortConnectionKind SlangASTImporter::getConnectionProvenance(
     const slang::ast::InstanceSymbol &instance,
     const slang::ast::PortConnection &connection,
     const slang::ast::Symbol &externalPort, size_t resolvedOrdinal) {
-  using Kind = slangir::PortConnectionKind;
+  using Kind = ir::SVPortConnectionKind;
   if (connection.isWildcard)
     return Kind::Wildcard;
   if (connection.isImplicit)
@@ -121,7 +121,7 @@ void SlangASTImporter::importPortConnections(
 
     slang::ast::ArgumentDirection direction =
         slang::ast::ArgumentDirection::InOut;
-    Type formalType = slangir::UntypedType::get(builder.getContext());
+    Type formalType = ir::UntypedType::get(builder.getContext());
     bool isNet = false;
     bool isAnsi = false;
     bool drivenOnlyByInput = false;
@@ -150,7 +150,7 @@ void SlangASTImporter::importPortConnections(
     attrs.set("formal_ordinal", builder.getI64IntegerAttr(ordinal));
     if (!formal.name.empty())
       attrs.set("formal_name", builder.getStringAttr(formal.name));
-    attrs.set("direction", slangir::ArgumentDirectionAttr::get(
+    attrs.set("direction", ir::SVArgumentDirectionAttr::get(
                                builder.getContext(), convertEnum(direction)));
     attrs.set("formal_type", TypeAttr::get(formalType));
     if (formal.kind == slang::ast::SymbolKind::Port) {
@@ -191,7 +191,7 @@ void SlangASTImporter::importPortConnections(
     if (hasExplicitName(externalOrdinals.lookup(external)))
       attrs.set("formal_explicit_name", builder.getUnitAttr());
     attrs.set("provenance",
-              slangir::PortConnectionKindAttr::get(
+              ir::SVPortConnectionKindAttr::get(
                   builder.getContext(),
                   getConnectionProvenance(instance, *connection, *external,
                                           externalOrdinals.lookup(external))));
@@ -234,7 +234,7 @@ void SlangASTImporter::importPortConnections(
     }
 
     Location location = sourceLocation(instance.location);
-    auto record = slangir::PortConnectionOp::create(
+    auto record = ir::SVPortConnectionOp::create(
         builder, location, TypeRange{}, ValueRange{}, attrs.getAttrs());
     record.getInternal().emplaceBlock();
     record.getActual().emplaceBlock();

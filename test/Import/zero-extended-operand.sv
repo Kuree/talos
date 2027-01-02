@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s
 
 // IEEE 1800-2023 11.8.2: a signed operand of an unsigned expression is
 // extended with zeros. The importer marks such a conversion. An assignment and
@@ -10,7 +10,7 @@ module top;
   bit [15:0] wide;
   int number;
   // CHECK-LABEL: hierarchical_name = "top.operand"
-  // CHECK: slang.expression.conversion {{.*}}zero_extends
+  // CHECK: talos.sv.expression.conversion {{.*}}zero_extends
   bit operand = wide == narrow;
   // CHECK-LABEL: hierarchical_name = "top.others"
   // CHECK-NOT: zero_extends

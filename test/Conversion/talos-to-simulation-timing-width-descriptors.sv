@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -DAMBIGUOUS -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=AMBIGUOUS
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -DAMBIGUOUS -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=AMBIGUOUS
 
 // IEEE 1800-2023 31.4.4: the $width data event is the reference event's signal
 // with the opposite edge, and 31.5 lets an edge descriptor set name the reference

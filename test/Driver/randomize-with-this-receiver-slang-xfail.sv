@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos -emit-slang %s -o /dev/null
+// RUN: %talos -emit-talos %s -o /dev/null
 
 // IEEE 1800-2023 18.7.1: in an inline constraint, this is the object whose
 // randomize() is called. Slang v12.2 takes it for the first name of the

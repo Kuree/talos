@@ -1,11 +1,11 @@
-// RUN: talos -emit-slang -DDISABLE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DISABLE
-// RUN: talos -emit-slang -DINITIAL %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INITIAL
-// RUN: talos -emit-slang -DCLOCKING %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOCKING
-// RUN: talos -emit-slang -DPROGRAM %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=PROGRAM
-// RUN: talos -emit-slang -DCHECKED %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CHECKED
-// RUN: talos -emit-slang -DUNSOLVABLE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=UNSOLVABLE
-// RUN: talos -emit-slang -DCLOSURE %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOSURE
-// RUN: talos -emit-slang -DAUTOMATIC %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=AUTOMATIC
+// RUN: talos -emit-talos -DDISABLE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=DISABLE
+// RUN: talos -emit-talos -DINITIAL %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=INITIAL
+// RUN: talos -emit-talos -DCLOCKING %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOCKING
+// RUN: talos -emit-talos -DPROGRAM %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=PROGRAM
+// RUN: talos -emit-talos -DCHECKED %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CHECKED
+// RUN: talos -emit-talos -DUNSOLVABLE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=UNSOLVABLE
+// RUN: talos -emit-talos -DCLOSURE %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=CLOSURE
+// RUN: talos -emit-talos -DAUTOMATIC %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=AUTOMATIC
 
 // IEEE 1800-2023 17.7.2: the forms an assume set takes for its solve.
 `ifdef DISABLE

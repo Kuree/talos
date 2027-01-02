@@ -1,9 +1,9 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/unassociated.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=ASSOCIATION
+// RUN: not talos --upf %t/unassociated.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=ASSOCIATION
 // RUN: talos --upf-assume-powered-inputs --upf %t/unassociated.upf -DASSUME -O3 %t/design.sv -o %t.compat && %t.compat | FileCheck %s --check-prefix=POWER
 // RUN: talos --upf %t/associated.upf -O3 %t/design.sv -o %t.explicit && %t.explicit | FileCheck %s --check-prefix=POWER
-// RUN: not talos --upf %t/wrong.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=WRONG
+// RUN: not talos --upf %t/wrong.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=WRONG
 // IEEE 1801-2018 6.22: -domain is a creation scope, not an association to
 // primary power. This slice requires 6.43 set_domain_supply_net explicitly.
 // Legacy inference remains available only under explicit compatibility mode.

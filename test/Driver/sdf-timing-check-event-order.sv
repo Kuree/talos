@@ -1,4 +1,4 @@
-// RUN: cd %S && talos -emit-slang %s 2>&1 | FileCheck %s
+// RUN: cd %S && talos -emit-talos %s 2>&1 | FileCheck %s
 
 `timescale 1ns / 1ps
 

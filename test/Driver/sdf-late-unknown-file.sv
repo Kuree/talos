@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && talos -emit-slang design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: cd %t && talos -emit-talos design.sv -o - | FileCheck %s --check-prefix=IR
 // RUN: cd %t && talos -O3 design.sv -o sim && ./sim +SDF=cells.sdf 2>&1 | FileCheck %s --check-prefix=CELLS
 // RUN: cd %t && not ./sim +SDF=port.sdf 2>&1 | FileCheck %s --check-prefix=PORT
 // RUN: cd %t && not ./sim +SDF=wire.sdf 2>&1 | FileCheck %s --check-prefix=WIRE

@@ -30,9 +30,9 @@ add_mlir_library(TalosUPF
   PublicationBarriers.cpp
   ReferenceWindow.cpp
   ElaborateSupply.cpp
-  DEPENDS SlangOpsIncGen TalosSimulationOpsIncGen TalosUPFOpsIncGen
+  DEPENDS TalosASTOpsIncGen TalosSimulationOpsIncGen TalosUPFOpsIncGen
     TalosUPFAttrsIncGen TalosUPFEnumsIncGen
-  LINK_LIBS PUBLIC TalosUPFIR TalosSlangIR TalosSimulationIR
+  LINK_LIBS PUBLIC TalosUPFIR TalosIR TalosSimulationIR
     MLIRArithDialect MLIRControlFlowDialect MLIRIR MLIRPass)
 if(TALOS_ENABLE_UPF)
   target_compile_definitions(obj.TalosUPF PRIVATE

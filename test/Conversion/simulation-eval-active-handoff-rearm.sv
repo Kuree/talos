@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=lowering' -o - | FileCheck %s --check-prefix=BODY
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 timing=true' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=lowering' -o - | FileCheck %s --check-prefix=BODY
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 timing=true' --mlir-print-ir-after=materialize-native-processes -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 
 // The two always_comb blocks form a process-level cycle without a bit-level
 // one: A reads dirty before it writes evict, and B reads evict and writes

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang
+// RUN: talos -emit-talos %s -o %t.slang
 // RUN: talos-opt %t.slang --verify-each --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 24 : i64}"},test-talos-native-backend{scheduler=auto sim-opt-level=2 timing=true},materialize-runtime-byte-globals,test-talos-lower-startup-lifecycle)' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=SMALL < %t.trace
 // RUN: talos-opt %t.slang --verify-each --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 0 : i64}"},test-talos-native-backend{scheduler=auto sim-opt-level=2 timing=true},materialize-runtime-byte-globals,test-talos-lower-startup-lifecycle)' -o /dev/null 2> %t.unlimited && FileCheck %s --check-prefix=FULL --implicit-check-not="four-state promotion: local=" < %t.unlimited

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=generic stop-after=lowering' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=generic stop-after=lowering' | FileCheck %s
 
 // IEEE 1800-2023 6.11.2, 7.3.1: the members of a packed union share one
 // backing value. The automatic local below is promoted to SSA: the four-state

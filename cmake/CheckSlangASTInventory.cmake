@@ -73,8 +73,8 @@ list(LENGTH inventory_cases inventory_count)
 if(NOT visitor_count EQUAL 220)
   message(FATAL_ERROR
     "Selected slang AST inventory changed: expected 220 semantic cases but "
-    "ASTVisitor.h contains ${visitor_count}. Update the Slang dialect, "
-    "importer overloads, Talos operations, conversion patterns, and tests.")
+    "ASTVisitor.h contains ${visitor_count}. Update SlangASTNodes.def, "
+    "importer overloads, Talos operations, and tests.")
 endif()
 if(NOT inventory_count EQUAL 220)
   message(FATAL_ERROR

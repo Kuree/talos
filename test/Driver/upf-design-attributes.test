@@ -2,7 +2,7 @@
 // RUN: %split-file %s %t
 // RUN: talos --upf %t/design.upf -O0 --mlir-verify-each %t/design.sv -o %t.o0 && %t.o0 | FileCheck %s
 // RUN: talos --upf %t/design.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc3 && %t.bc3 | FileCheck %s
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // Model and instance definitions resolve per property. Lists are projected
 // after all attributes, while required coverage still includes the other

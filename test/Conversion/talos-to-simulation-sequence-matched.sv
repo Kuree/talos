@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DNOCLOCK %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=NOCLOCK
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DNOCLOCK %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=NOCLOCK
 
 // IEEE 1800-2023 16.13.5, F.6.1: matched stores the end point of the source until
 // the first tick of the destination clock after it, so each use records the end

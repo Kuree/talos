@@ -8,9 +8,8 @@ import sys
 
 
 sdk, source, build = map(Path, sys.argv[1:])
-dialects = {"slang", "talos", "simulation", "schedule", "runtime", "sdf", "saif", "upf"}
+dialects = {"talos", "simulation", "schedule", "runtime", "sdf", "saif", "upf"}
 inputs = [
-    build / "include/talos/Dialect/Slang/SlangOps.td",
     build / "include/talos/Dialect/Talos/TalosASTOps.td",
     *[
         source / f"include/talos/Dialect/{name}/{name}Ops.td"
@@ -96,7 +95,7 @@ exceptions = {
     ("Dialect/Schedule/native-handle-ops-invalid.mlir", "schedule.handle.offset"),  # Inferred operand types.
     ("Dialect/Schedule/native-handle-ops-invalid.mlir", "schedule.handle.guard"),  # Inferred operand types.
     ("Dialect/Schedule/native-handle-transition-invalid.mlir", "schedule.transition.handle"),  # Inferred plane types.
-    ("IR/slang-invalid.mlir", "slang.type.string_type"),  # Missing symbol name.
+    ("IR/talos-sv-invalid.mlir", "talos.sv.type.string_type"),  # Missing symbol name.
     ("IR/simulation-invalid.mlir", "simulation.design"),  # Zero-block region.
     ("IR/simulation-invalid.mlir", "simulation.suspend.observe"),  # Empty type list.
     ("IR/simulation-mailbox-equal-invalid.mlir", "simulation.mailbox.equal"),  # Different operand types.

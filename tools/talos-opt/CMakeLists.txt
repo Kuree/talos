@@ -31,8 +31,6 @@ target_link_libraries(talos-opt
     TalosSimulationToLLVMCoroutine
     TalosSimulationToBytecode
     TalosSimulationToRuntime
-    TalosSlangIR
-    TalosSlangToTalos
     TalosSimulationToStandard
     TalosToSimulation
     MLIROptLib

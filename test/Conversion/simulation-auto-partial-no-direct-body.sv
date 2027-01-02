@@ -1,7 +1,7 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=TRACE < %t.trace
 // RUN: FileCheck %s < %t.mlir
-// RUN: talos -emit-slang -GW=128 %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o /dev/null 2> %t.small
+// RUN: talos -emit-talos -GW=128 %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o /dev/null 2> %t.small
 // RUN: FileCheck %s --check-prefix=SMALL < %t.small
 
 // The assertion already requires a partial plan. The always procedure

@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/frontend.upf -emit-slang %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/frontend.upf -emit-talos %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: not talos --upf %t/ambiguous.upf -O0 --mlir-verify-each %t/design.sv -o %t.ambiguous 2>&1 | FileCheck %s --check-prefix=AMBIGUOUS
 // RUN: not talos --upf %t/helper.upf -O3 --mlir-verify-each %t/design.sv -o %t.helper 2>&1 | FileCheck %s --check-prefix=HELPER
 // RUN: not talos --upf %t/reference.upf -O0 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.reference 2>&1 | FileCheck %s --check-prefix=REFERENCE

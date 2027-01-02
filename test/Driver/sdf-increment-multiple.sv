@@ -1,4 +1,4 @@
-// RUN: cd %S && talos -emit-slang %s -o - | FileCheck %s --check-prefix=MLIR --check-prefix=NO-SDF
+// RUN: cd %S && talos -emit-talos %s -o - | FileCheck %s --check-prefix=MLIR --check-prefix=NO-SDF
 // RUN: cd %S && talos -O3 --native-scheduler=auto -emit-llvm %s -o - | FileCheck %s --check-prefix=AOT-NO-SDF
 // RUN: cd %S && talos -O3 --native-scheduler=generic %s -o %t.generic
 // RUN: %t.generic > %t.generic.out
@@ -53,7 +53,7 @@ endmodule
 
 // MLIR: timing_delay_count = 12 : i64
 // MLIR: timing_delay_fs = array<i64: 8000000, 7000000, 8000000, 8000000, 7000000, 7000000, 8000000, 8000000, 7000000, 7000000, 12000000, 7000000>
-// NO-SDF-NOT: slang.symbol.sdf
+// NO-SDF-NOT: talos.sv.symbol.sdf
 // NO-SDF-NOT: talos.sdf.table
 // NO-SDF-NOT: sdf.
 // AOT-NO-SDF-NOT: @__talos_sdf

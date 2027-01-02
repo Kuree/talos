@@ -558,9 +558,9 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
     if (clocking.getEvent().as_if<slang::ast::EventListControl>())
       attrs.set("clocking_event_list", builder.getUnitAttr());
     attrs.set("clocking_event_monitor", builder.getUnitAttr());
-    attrs.set("clocking_event_edge",
-              slangir::EdgeKindAttr::get(builder.getContext(),
-                                         slangir::EdgeKind::None));
+    attrs.set(
+        "clocking_event_edge",
+        ir::EdgeKindAttr::get(builder.getContext(), ir::EdgeKind::Change));
     setSymbolReference(attrs, clocking,
                        builder.getStringAttr("clocking_event_symbol"),
                        builder.getStringAttr("clocking_event_path"));
@@ -575,8 +575,8 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
           attrs.set("clocking_event_raw_bit",
                     builder.getI64IntegerAttr(*clock.bit));
         attrs.set("clocking_event_raw_edge",
-                  slangir::EdgeKindAttr::get(builder.getContext(),
-                                             convertEnum(event->edge)));
+                  ir::EdgeKindAttr::get(builder.getContext(),
+                                        convertEnum(event->edge)));
         setSymbolReference(attrs, *clock.signal,
                            builder.getStringAttr("clocking_event_raw_symbol"),
                            builder.getStringAttr("clocking_event_raw_path"));
@@ -588,9 +588,9 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
       clocking.getEvent().as_if<slang::ast::SignalEventControl>();
   if (!event)
     return;
-  attrs.set("clocking_event_edge",
-            slangir::EdgeKindAttr::get(builder.getContext(),
-                                       convertEnum(event->edge)));
+  attrs.set(
+      "clocking_event_edge",
+      ir::EdgeKindAttr::get(builder.getContext(), convertEnum(event->edge)));
   if (event->iffCondition)
     attrs.set("clocking_event_has_iff", builder.getUnitAttr());
   const slang::ast::Symbol *clockSymbol = getDirectClockSignal(event->expr);
@@ -607,9 +607,9 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
     if (clocking.getEvent().as_if<slang::ast::EventListControl>())
       attrs.set("virtual_interface_clock_event_list", builder.getUnitAttr());
     attrs.set("virtual_interface_clock_event_monitor", builder.getUnitAttr());
-    attrs.set("virtual_interface_clock_event_edge",
-              slangir::EdgeKindAttr::get(builder.getContext(),
-                                         slangir::EdgeKind::None));
+    attrs.set(
+        "virtual_interface_clock_event_edge",
+        ir::EdgeKindAttr::get(builder.getContext(), ir::EdgeKind::Change));
     attrs.set("virtual_interface_clock_member",
               builder.getStringAttr(getInterfaceMemberPath(clocking)));
     if (const auto *event =
@@ -623,8 +623,8 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
           attrs.set("virtual_interface_clock_raw_bit",
                     builder.getI64IntegerAttr(*clock.bit));
         attrs.set("virtual_interface_clock_raw_event_edge",
-                  slangir::EdgeKindAttr::get(builder.getContext(),
-                                             convertEnum(event->edge)));
+                  ir::EdgeKindAttr::get(builder.getContext(),
+                                        convertEnum(event->edge)));
         attrs.set("virtual_interface_clock_raw_member",
                   builder.getStringAttr(getInterfaceMemberPath(*clock.signal)));
       }
@@ -635,9 +635,9 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
       clocking.getEvent().as_if<slang::ast::SignalEventControl>();
   if (!event)
     return;
-  attrs.set("virtual_interface_clock_event_edge",
-            slangir::EdgeKindAttr::get(builder.getContext(),
-                                       convertEnum(event->edge)));
+  attrs.set(
+      "virtual_interface_clock_event_edge",
+      ir::EdgeKindAttr::get(builder.getContext(), convertEnum(event->edge)));
   const slang::ast::Symbol *clockSymbol = getDirectClockSignal(event->expr);
   if (clockSymbol)
     attrs.set("virtual_interface_clock_member",
@@ -658,7 +658,7 @@ void SlangASTImporter::addStaticClockingSkew(
     const slang::ast::ClockVarSymbol &clockVar) {
   attrs.set(
       (prefix + "_edge").str(),
-      slangir::EdgeKindAttr::get(builder.getContext(), convertEnum(skew.edge)));
+      ir::EdgeKindAttr::get(builder.getContext(), convertEnum(skew.edge)));
   if (!skew.delay) {
     if (!skew.hasValue() && defaultOneStep)
       attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
@@ -688,8 +688,8 @@ void SlangASTImporter::addStaticClockingVariable(
     NamedAttrList &attrs, const slang::ast::ClockVarSymbol &clockVar) {
   attrs.set("clocking_variable", builder.getUnitAttr());
   attrs.set("clocking_access_direction",
-            slangir::ArgumentDirectionAttr::get(
-                builder.getContext(), convertEnum(clockVar.direction)));
+            ir::SVArgumentDirectionAttr::get(builder.getContext(),
+                                             convertEnum(clockVar.direction)));
   const slang::ast::Expression *source = clockVar.getInitializer();
   const slang::ast::Symbol *sourceSymbol =
       source ? getDirectClockSignal(*source) : nullptr;

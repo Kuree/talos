@@ -558,7 +558,7 @@ void SlangASTImporter::markDPIExport(
   // its own scope-specific export bridge downstream.
   bool found = false;
   auto mark = [&](Operation *operation) {
-    auto sub = cast<slangir::SubroutineSymbolOp>(operation);
+    auto sub = cast<ir::SVSubroutineSymbolOp>(operation);
     sub.setDpiExportCIdentifierAttr(builder.getStringAttr(cIdentifier));
     if (legacy)
       sub.setDpiLegacyAttr(builder.getUnitAttr());
@@ -596,7 +596,7 @@ void SlangASTImporter::markSharedDPIExports(
     std::string_view cIdentifier =
         directive->c_identifier ? directive->c_identifier.valueText() : name;
     for (auto [symbol, operation] : emittedSymbolOperations) {
-      auto sub = dyn_cast<slangir::SubroutineSymbolOp>(operation);
+      auto sub = dyn_cast<ir::SVSubroutineSymbolOp>(operation);
       if (!sub || symbol->name != name || sub.getDpiExportCIdentifierAttr())
         continue;
       const slang::syntax::SyntaxNode *syntax = symbol->getSyntax();
@@ -614,10 +614,9 @@ void SlangASTImporter::queueImportScope(const slang::ast::Symbol &import) {
   if (!scope || scope->isUninstantiated())
     return;
   Operation *owner = emittedSymbolOperations.lookup(&scope->asSymbol());
-  if (isa_and_nonnull<
-          slangir::CompilationUnitSymbolOp, slangir::PackageSymbolOp,
-          slangir::InstanceBodySymbolOp, slangir::GenerateBlockSymbolOp,
-          slangir::SubroutineSymbolOp, slangir::StatementBlockSymbolOp>(
+  if (isa_and_nonnull<ir::SVCompilationUnitSymbolOp, ir::SVPackageSymbolOp,
+                      ir::SVInstanceBodySymbolOp, ir::SVGenerateBlockSymbolOp,
+                      ir::SVSubroutineSymbolOp, ir::SVStatementBlockSymbolOp>(
           owner) &&
       queuedImportScopes.insert(scope).second)
     importScopesForVPI.emplace_back(scope, owner);
@@ -759,7 +758,7 @@ LogicalResult SlangASTImporter::finalizeReferences() {
                 FlatSymbolRefAttr::get(builder.getContext(), component));
           return SymbolRefAttr::get(builder.getContext(), path.front(), nested);
         });
-    for (auto body : moduleBody.getOps<slangir::AssertionBodyOp>())
+    for (auto body : moduleBody.getOps<ir::SVAssertionBodyOp>())
       body->walk([&](Operation *operation) {
         exactReferences.replaceElementsIn(operation);
       });
@@ -822,14 +821,14 @@ LogicalResult SlangASTImporter::finalizeReferences() {
                                builder.getArrayAttr(references));
   }
   for (const auto &[symbol, operation] : emittedSymbolOperations) {
-    if (!isa<slangir::ClassTypeOp, slangir::GenericClassDefSymbolOp>(operation))
+    if (!isa<ir::SVClassTypeOp, ir::SVGenericClassDefSymbolOp>(operation))
       continue;
     const auto &definition = sourceClassDefinition(*symbol);
     if (&definition == symbol)
       continue;
     auto definingOp = emittedSymbolOperations.find(&definition);
     if (definingOp != emittedSymbolOperations.end() &&
-        !isa<slangir::SourceClassDefinitionSymbolOp>(definingOp->second))
+        !isa<ir::SVSourceClassDefinitionSymbolOp>(definingOp->second))
       continue;
     auto target = emittedSymbolPaths.find(&definition);
     if (target == emittedSymbolPaths.end()) {
@@ -1110,13 +1109,13 @@ LogicalResult SlangASTImporter::checkDPIDeclarations() const {
     return success();
   using Source = slang::ast::SubroutineSymbol;
   struct Declaration {
-    slangir::SubroutineSymbolOp op;
+    ir::SVSubroutineSymbolOp op;
     const Source *source;
     StringAttr name;
   };
   SmallVector<Declaration> declarations;
   for (const auto &[symbol, operation] : emittedSymbolOperations) {
-    auto sub = dyn_cast<slangir::SubroutineSymbolOp>(operation);
+    auto sub = dyn_cast<ir::SVSubroutineSymbolOp>(operation);
     if (!sub)
       continue;
     StringAttr name = sub.getDpiCIdentifierAttr();

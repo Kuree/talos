@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 clocked-kernels=off timing=true' -o /dev/null 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 clocked-kernels=off timing=true' -o /dev/null 2> %t.trace
 // RUN: FileCheck %s < %t.trace
 
 // IEEE 1800-2023 14.16: a clocking-block drive updates its signal in the

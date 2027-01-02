@@ -4,7 +4,7 @@
 // RUN: %t.exe | FileCheck %s
 // RUN: talos --upf %t/design.upf -O0 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc
 // RUN: %t.bc | FileCheck %s
-// RUN: talos --upf %t/design.upf -emit-slang %t/design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: talos --upf %t/design.upf -emit-talos %t/design.sv -o - | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 6.31/6.20/6.22: queried model instances and declared bus
 // selections become resolved intent. The selected ascending-range control bit
 // alone participates in switch knownness; unrelated X bits do not remove power.

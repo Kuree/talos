@@ -1,5 +1,5 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 
 // IEEE 1800-2023 14.11: a ##0 continues once the clocking block event has
 // occurred in this time step and otherwise suspends until it occurs; that

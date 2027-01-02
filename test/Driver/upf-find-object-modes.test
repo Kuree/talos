@@ -1,8 +1,8 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: talos --upf %S/Inputs/upf/find-object-modes.upf -emit-slang %S/Inputs/upf/design.sv -o %t.mlir | FileCheck %s
+# RUN: talos --upf %S/Inputs/upf/find-object-modes.upf -emit-talos %S/Inputs/upf/design.sv -o %t.mlir | FileCheck %s
 # RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-# RUN: talos --upf %t/unicode.upf -emit-slang %t/unicode.sv -o %t/unicode.mlir | FileCheck %s --check-prefix=UNICODE
+# RUN: talos --upf %t/unicode.upf -emit-talos %t/unicode.sv -o %t/unicode.mlir | FileCheck %s --check-prefix=UNICODE
 # IEEE 1801-2018 5.11 and 6.31.1-6.31.3.
 # CHECK: UPF find_objects matching modes passed
 # UNICODE: UPF find_objects Unicode matching passed

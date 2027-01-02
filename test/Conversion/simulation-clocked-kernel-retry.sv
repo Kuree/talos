@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' -o %t.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' -o %t.mlir
 // RUN: FileCheck %s --implicit-check-not=__talos_eval_kernel_retry_4294967295_v1 < %t.mlir
 
 // IEEE 1800-2023 6.3.1: both bodies of a kernel are correct on known state, so

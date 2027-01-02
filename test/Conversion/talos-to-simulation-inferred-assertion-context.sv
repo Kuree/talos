@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos --talos-sim-prepare | FileCheck %s
-// RUN: talos -DNO_CLOCK -emit-slang %s | not talos-opt --convert-slang-to-talos --talos-sim-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-CLOCK
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast --talos-sim-prepare | FileCheck %s
+// RUN: talos -DNO_CLOCK -emit-talos %s | not talos-opt --finalize-talos-ast --talos-sim-prepare -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-CLOCK
 
 // IEEE 1800-2023 16.14.7: $inferred_clock and $inferred_disable are replaced by
 // the clock flowing to the instance and the default disable condition in scope

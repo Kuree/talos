@@ -3,16 +3,16 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
-#include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 
 namespace talos {
-inline slangir::TypeAliasTypeOp findUPFSupplyTypedef(mlir::ModuleOp module) {
-  slangir::TypeAliasTypeOp result;
-  module.walk([&](slangir::PackageSymbolOp package) -> mlir::WalkResult {
+inline ir::SVTypeAliasTypeOp findUPFSupplyTypedef(mlir::ModuleOp module) {
+  ir::SVTypeAliasTypeOp result;
+  module.walk([&](ir::SVPackageSymbolOp package) -> mlir::WalkResult {
     auto name = package->getAttrOfType<mlir::StringAttr>("name");
     if (!name || name.getValue() != "UPF")
       return mlir::WalkResult::advance();
-    for (auto alias : package->getRegion(0).getOps<slangir::TypeAliasTypeOp>())
+    for (auto alias : package->getRegion(0).getOps<ir::SVTypeAliasTypeOp>())
       if (auto member = alias->getAttrOfType<mlir::StringAttr>("name");
           member && member.getValue() == "supply_net_type") {
         result = alias;
@@ -28,17 +28,17 @@ inline slangir::TypeAliasTypeOp findUPFSupplyTypedef(mlir::ModuleOp module) {
 inline bool isProceduralHDLDeclaration(mlir::Operation *declaration) {
   for (auto *owner = declaration->getParentOp(); owner;
        owner = owner->getParentOp()) {
-    if (mlir::isa<slangir::InstanceSymbolOp>(owner))
+    if (mlir::isa<ir::SVInstanceSymbolOp>(owner))
       return false;
-    if (mlir::isa<slangir::SubroutineSymbolOp, slangir::ProceduralBlockSymbolOp,
-                  slangir::StatementBlockSymbolOp>(owner))
+    if (mlir::isa<ir::SVSubroutineSymbolOp, ir::SVProceduralBlockSymbolOp,
+                  ir::SVStatementBlockSymbolOp>(owner))
       return true;
   }
   return false;
 }
 
 inline bool isHDLSupplyObject(mlir::ModuleOp module, mlir::Operation *op,
-                              slangir::TypeAliasTypeOp supplyType,
+                              ir::SVTypeAliasTypeOp supplyType,
                               mlir::SymbolTableCollection &symbols) {
   auto layers = op->getAttrOfType<mlir::ArrayAttr>("vpi_typedef_layers");
   if (!layers || !supplyType)

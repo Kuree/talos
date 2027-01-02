@@ -4,7 +4,7 @@
 // RUN: talos --upf %t/noninter.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.noninter && %t.noninter | FileCheck %s
 // RUN: talos --upf %t/false.upf -DCLAMP -O3 --mlir-verify-each %t/design.sv -o %t.false && %t.false | FileCheck %s
 // RUN: talos --upf %t/electrical.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.electrical && %t.electrical | FileCheck %s
-// RUN: talos --upf %t/inter.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
+// RUN: talos --upf %t/inter.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
 // RUN: talos --upf %t/true.upf -O3 --mlir-verify-each %t/design.sv -o %t.true && %t.true | FileCheck %s
 // PG filtering admits F, including NI, unless functional matching is disabled.
 // Functional declarations retain independent rails, handle catalogs and states.

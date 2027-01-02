@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf-assume-powered-inputs --upf %t/design.upf --upf %t/second.upf -emit-slang %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf-assume-powered-inputs --upf %t/design.upf --upf %t/second.upf -emit-talos %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
 // IEEE 1801-2018 5.11/6.22: partial state declarations are repeatable, named,
 // bounded along with the other state groups, and transactional on errors.

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos -o %t.talos.mlir
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast -o %t.talos.mlir
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 // RUN: talos-opt %t.talos.mlir '--test-talos-edit-attributes=op=talos.sv.symbol.procedural_block match={procedure_kind = 0 : i32} set={procedure_kind = 3 : i32}' '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=SENS
 // RUN: not talos-opt %t.talos.mlir '--test-talos-edit-attributes=has=virtual_interface_call_import remove=virtual_interface_call_import' '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=MODPORT

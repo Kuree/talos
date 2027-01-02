@@ -21,7 +21,6 @@
 #include "TargetBackend.h"
 
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
-#include "talos/Conversion/SlangToTalos.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/Coverage/CoverageDialect.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -34,10 +33,9 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
-#include "talos/Dialect/Slang/SlangDialect.h"
-#include "talos/Dialect/Slang/SlangOps.h"
 #include "talos/Dialect/Talos/TalosDialect.h"
 #include "talos/Dialect/Talos/TalosOps.h"
+#include "talos/Dialect/Talos/Transforms/Passes.h"
 #include "talos/Dialect/UPF/UPFDialect.h"
 #include "talos/Frontend/Frontend.h"
 #include "talos/Frontend/SAIF.h"
@@ -919,8 +917,8 @@ static LogicalResult writeDPIHeader(ModuleOp module, raw_ostream &output) {
 static void writeBindingReport(ModuleOp module, raw_ostream &output) {
   SmallVector<Operation *> instances;
   module.walk([&](Operation *instance) {
-    if (!isa<talos::slangir::InstanceSymbolOp,
-             talos::slangir::CheckerInstanceSymbolOp>(instance))
+    if (!isa<talos::ir::SVInstanceSymbolOp,
+             talos::ir::SVCheckerInstanceSymbolOp>(instance))
       return;
     if (instance->hasAttr("configuration") ||
         instance->hasAttr("is_from_bind") ||
@@ -961,7 +959,7 @@ static void writeBindingReport(ModuleOp module, raw_ostream &output) {
     if (StringAttr kind =
             instance->getAttrOfType<StringAttr>("configuration_rule_kind")) {
       output << " rule=" << kind.getValue();
-      auto range = cast<talos::slangir::SourceRangeType>(
+      auto range = cast<talos::ir::SourceRangeType>(
           instance->getAttrOfType<TypeAttr>("configuration_rule_source_range")
               .getValue());
       output << '@' << sys::path::filename(range.getStartFile()) << ':'
@@ -1359,13 +1357,13 @@ static int executeCompilation(const InputArgList &args,
   frontendOptions.collectCoverageSourceFiles =
       args.hasArg(OPT_coverage, OPT_coverage_EQ);
 
-  const Arg *action =
-      args.getLastArg(OPT_E, OPT_dump_tokens, OPT_emit_slang, OPT_emit_bindings,
-                      OPT_emit_talos, OPT_emit_sim, OPT_emit_schedule, OPT_c,
-                      OPT_emit_llvm, OPT_emit_dpi_header);
+  const Arg *action = args.getLastArg(
+      OPT_E, OPT_dump_tokens, OPT_emit_raw_talos, OPT_emit_bindings,
+      OPT_emit_talos, OPT_emit_sim, OPT_emit_schedule, OPT_c, OPT_emit_llvm,
+      OPT_emit_dpi_header);
   bool preprocess = action && action->getOption().matches(OPT_E);
   bool dumpTokens = action && action->getOption().matches(OPT_dump_tokens);
-  bool emitSlang = action && action->getOption().matches(OPT_emit_slang);
+  bool emitRawTalos = action && action->getOption().matches(OPT_emit_raw_talos);
   bool emitBindings = action && action->getOption().matches(OPT_emit_bindings);
   bool emitSim = action && action->getOption().matches(OPT_emit_sim);
   bool emitSchedule = action && action->getOption().matches(OPT_emit_schedule);
@@ -1441,9 +1439,9 @@ static int executeCompilation(const InputArgList &args,
 
   DialectRegistry registry;
   registry
-      .insert<talos::slangir::SlangDialect, talos::ir::TalosDialect,
-              talos::cov::CoverageDialect, talos::dpi::DPIDialect,
-              talos::native::NativeDialect, talos::runtime::TalosRuntimeDialect,
+      .insert<talos::ir::TalosDialect, talos::cov::CoverageDialect,
+              talos::dpi::DPIDialect, talos::native::NativeDialect,
+              talos::runtime::TalosRuntimeDialect,
               talos::sim::TalosSimulationDialect, mlir::LLVM::LLVMDialect>();
   if (args.hasArg(OPT_saif_EQ, OPT_saif_input_EQ))
     registry.insert<talos::saif::SAIFDialect>();
@@ -1533,7 +1531,7 @@ static int executeCompilation(const InputArgList &args,
   frontendOptions.enableUPF = args.hasArg(OPT_upf);
   // Source IR can be lowered later with a different VPI profile.
   frontendOptions.collectVPIReflection =
-      vpiMode != "off" || emitSlang || args.hasArg(OPT_emit_talos);
+      vpiMode != "off" || emitRawTalos || args.hasArg(OPT_emit_talos);
   // IEEE 1800-2023 36.9.1: VPI startup routines register user-defined system
   // tasks when the simulator starts. An executable link names every startup
   // library the simulator will run, so without one no call could ever bind;
@@ -1714,7 +1712,7 @@ static int executeCompilation(const InputArgList &args,
                        &context, pipelineScheduler));
   }
 
-  if (!emitSlang && !emitBindings) {
+  if (!emitRawTalos && !emitBindings) {
     PassManager passManager(&context);
     // The driver validates pipeline boundaries. Rechecking the complete IR
     // after every internal pass repeatedly walks large elaborated designs;
@@ -1751,7 +1749,7 @@ static int executeCompilation(const InputArgList &args,
     }
     talos::driver::addPassIRDump(passManager, irDump);
     talos::driver::recordPassFailure(passManager, &passFailure);
-    passManager.addPass(talos::createConvertSlangToTalosPass());
+    passManager.addPass(talos::createFinalizeTalosASTPass());
     if (emitSim || emitSchedule || native)
       talos::buildTalosToSimulationPipeline(
           passManager, requestedWorkers.value_or(1), vpiMode, optLevel,

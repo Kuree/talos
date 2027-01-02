@@ -1,7 +1,7 @@
 // XFAIL: *
 // Upstream Slang v11.0 has no decryption or protected-source redaction API.
 // Keep this source case visible without downstream Slang patches.
-// RUN: %talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
+// RUN: %talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
 // RUN: %talos -emit-talos %s | talos-opt --verify-each | FileCheck %s --check-prefix=TALOS
 // RUN: %talos -O3 %s -o %t.native
 // RUN: %t.native | FileCheck %s --check-prefix=OUTPUT
@@ -24,7 +24,7 @@ zbqhyr cebgrpgrq_ubbx;
 raqzbqhyr
 `pragma protect end_protected
 
-// SLANG: slang.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_hook"
+// SLANG: talos.sv.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_hook"
 // TALOS: talos.sv.symbol.definition @{{[^ ]+}} <{{.*}}name = "protected_hook"
 // TALOS-NOT: data_block
 // TALOS-NOT: cebgrpgrq_ubbx

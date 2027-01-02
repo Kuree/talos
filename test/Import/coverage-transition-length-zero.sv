@@ -1,4 +1,4 @@
-// RUN: not %talos -emit-slang %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: not %talos -emit-talos %s -o /dev/null 2>&1 | FileCheck %s
 
 // IEEE 1800-2023 19.5.2: a transition bin of length 0, a single value range
 // that is not repeated or whose repeat_range evaluates to 1, is illegal

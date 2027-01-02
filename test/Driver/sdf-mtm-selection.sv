@@ -1,8 +1,8 @@
-// RUN: cd %S && talos -emit-slang %s -o %t.mlir
+// RUN: cd %S && talos -emit-talos %s -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
-// RUN: cd %S && talos --timing=min -emit-slang %s -o %t.min.mlir
+// RUN: cd %S && talos --timing=min -emit-talos %s -o %t.min.mlir
 // RUN: FileCheck %s --check-prefix=MIN < %t.min.mlir
-// RUN: cd %S && talos --timing=max -emit-slang %s -o %t.max.mlir
+// RUN: cd %S && talos --timing=max -emit-talos %s -o %t.max.mlir
 // RUN: FileCheck %s --check-prefix=MAX < %t.max.mlir
 
 `timescale 1ns / 1ns

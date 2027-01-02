@@ -1,8 +1,8 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null
-// RUN: talos -DSEQUENCE -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEQUENCE
-// RUN: talos -DBRANCH_THEN_SEQUENCE -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BRANCH
-// RUN: talos -DLOOP -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=LOOP
-// RUN: talos -DTHIS_TWICE -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=THIS
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null
+// RUN: talos -DSEQUENCE -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=SEQUENCE
+// RUN: talos -DBRANCH_THEN_SEQUENCE -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BRANCH
+// RUN: talos -DLOOP -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=LOOP
+// RUN: talos -DTHIS_TWICE -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=THIS
 
 // IEEE 1800-2023 8.19: an instance constant is assigned once, in the class
 // constructor. Assignments along one path add, branches take the maximum and a

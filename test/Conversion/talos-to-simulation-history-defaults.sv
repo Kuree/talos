@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 \
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 \
 // RUN:   | FileCheck %s --check-prefix=SNAPSHOT
 
 // LRM 16.5.1 and 16.9.3: before-history values come from declaration defaults

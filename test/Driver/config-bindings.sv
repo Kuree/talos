@@ -1,7 +1,7 @@
 // Configuration and bind selection are frontend concerns, so the semantic IR
 // is the primary executable specification. The two runtime invocations only
 // prove that the frozen hierarchy reaches both execution tiers unchanged.
-// RUN: talos -emit-slang --top=outer \
+// RUN: talos -emit-raw-talos --top=outer \
 // RUN:   -v liba=%S/Inputs/config_bindings/liba.sv \
 // RUN:   -v libb=%S/Inputs/config_bindings/libb.sv %s \
 // RUN:   | FileCheck %s --check-prefix=SLANG
@@ -80,11 +80,11 @@ config outer;
 endconfig
 
 // Instance selection overrides the inner cell rule.
-// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}configuration_root = "top.nested"{{.*}}configuration_rule_kind = "instance"{{.*}}hierarchical_name = "top.nested.exact"{{.*}}selected_cell = "liba.leaf"
+// SLANG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}configuration_root = "top.nested"{{.*}}configuration_rule_kind = "instance"{{.*}}hierarchical_name = "top.nested.exact"{{.*}}selected_cell = "liba.leaf"
 // The cell rule governs the sibling and the bound descendant.
-// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}configuration_rule_kind = "cell"{{.*}}hierarchical_name = "top.nested.by_cell"{{.*}}selected_cell = "libb.leaf"
-// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}is_from_bind = true{{.*}}selected_cell = "liba.bound_probe"
-// SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}is_below_bind = true{{.*}}selected_cell = "libb.leaf"
+// SLANG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}configuration_rule_kind = "cell"{{.*}}hierarchical_name = "top.nested.by_cell"{{.*}}selected_cell = "libb.leaf"
+// SLANG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}is_from_bind = true{{.*}}selected_cell = "liba.bound_probe"
+// SLANG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}configuration = "work.inner"{{.*}}is_below_bind = true{{.*}}selected_cell = "libb.leaf"
 // SLANG: configuration_liblist = ["libb", "liba"]{{.*}}hierarchical_name = "top.outer_cell_liblist"{{.*}}selected_cell = "libb.pick"
 
 // Reports are lexical by hierarchy, independent of AST allocator order. Rule

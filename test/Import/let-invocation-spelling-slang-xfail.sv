@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-slang %s -o - | FileCheck %s
+// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-talos %s -o - | FileCheck %s
 
 // IEEE 1800-2023 37.57 and 37.59: a let call is a let expr, and its
 // vpiDecompile (37.59 detail 2) and location come from the call as written.
@@ -20,7 +20,7 @@ endmodule
 
 // The expression standing for the call covers the written call, and its actual
 // covers the written argument.
-// CHECK: slang.expression.assignment
-// CHECK: slang.expression.named_value {{.*}}referenced_path = "top.result"
-// CHECK: slang.expression.{{[a-z_]+}} <{{.*}}source_range = !slang.source_range<"{{[^"]*}}", 18, 20, "{{[^"]*}}", 18, 32,
-// CHECK: slang.expression.named_value {{.*}}referenced_path = "top.x"{{.*}}source_range = !slang.source_range<"{{[^"]*}}", 18, 30, "{{[^"]*}}", 18, 31,
+// CHECK: talos.sv.expression.assignment
+// CHECK: talos.sv.expression.named_value {{.*}}referenced_path = "top.result"
+// CHECK: slang.expression.{{[a-z_]+}} <{{.*}}source_range = !talos.source_range<"{{[^"]*}}", 18, 20, "{{[^"]*}}", 18, 32,
+// CHECK: talos.sv.expression.named_value {{.*}}referenced_path = "top.x"{{.*}}source_range = !talos.source_range<"{{[^"]*}}", 18, 30, "{{[^"]*}}", 18, 31,

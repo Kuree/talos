@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/power.upf -emit-slang --mlir-verify-each %t/design.sv -o - | FileCheck %s
+// RUN: talos --upf %t/power.upf -emit-talos --mlir-verify-each %t/design.sv -o - | FileCheck %s
 // Empty containers retain future-member provenance. Bound this compiler-only
 // inventory, report a catchable error, and leave enough capacity for a small
 // valid declaration after rejecting an oversized contribution.

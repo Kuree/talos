@@ -17,8 +17,9 @@ def help_hidden : Flag<["--"], "help-hidden">,
 def version : Flag<["--"], "version">,
   HelpText<"Display the Talos and frontend versions">;
 
-def emit_slang : Flag<["-"], "emit-slang">, Group<Action_Group>,
-  HelpText<"Emit elaborated Slang dialect MLIR after SystemVerilog import">;
+def emit_raw_talos : Flag<["-"], "emit-raw-talos">, Group<Action_Group>,
+  Flags<[HelpHidden]>,
+  HelpText<"Emit unpruned Talos dialect MLIR immediately after SystemVerilog import">;
 def emit_bindings : Flag<["-"], "emit-bindings">, Group<Action_Group>,
   HelpText<"Emit elaborated configuration and bind selections">;
 def E : Flag<["-"], "E">, Group<Action_Group>,
@@ -30,7 +31,7 @@ def dump_tokens : Flag<["-"], "dump-tokens">, Group<Action_Group>,
   HelpText<"List each token and comment of the unpreprocessed source as "
            "'<byte offset> <byte length> <kind>'">;
 def emit_talos : Flag<["-"], "emit-talos">, Group<Action_Group>,
-  HelpText<"Emit Talos dialect MLIR">;
+  HelpText<"Emit elaborated Talos dialect MLIR">;
 def emit_sim : Flag<["-"], "emit-sim">, Group<Action_Group>,
   HelpText<"Emit executable simulation SSA MLIR">;
 def schedule_format_EQ : Joined<["--"], "schedule-format=">,

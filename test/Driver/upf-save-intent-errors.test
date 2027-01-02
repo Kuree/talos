@@ -1,6 +1,6 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: cd %t && not %talos --top=top --upf design.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
+# RUN: cd %t && not %talos --top=top --upf design.upf -emit-talos design.sv -o %t/unused.mlir 2>&1 | FileCheck %s
 # RUN: not test -e %t/failed.upf
 
 # IEEE 1801-2018 6.39 checks the requested scope and

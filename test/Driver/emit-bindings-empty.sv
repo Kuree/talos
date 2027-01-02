@@ -1,7 +1,7 @@
 // The report is strictly opt-in and empty for an ordinary hierarchy.
 // RUN: talos -emit-bindings %s > %t
 // RUN: FileCheck %s --check-prefix=EMPTY --allow-empty < %t
-// RUN: talos -emit-slang %s \
+// RUN: talos -emit-raw-talos %s \
 // RUN:   | FileCheck %s --check-prefix=SLANG
 // RUN: talos --help | FileCheck %s --check-prefix=HELP
 
@@ -16,5 +16,5 @@ endmodule
 // SLANG-NOT: configuration
 // SLANG-NOT: selected_cell
 // SLANG-NOT: is_from_bind
-// SLANG: slang.symbol.instance
+// SLANG: talos.sv.symbol.instance
 // HELP: -emit-bindings

@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.mlir --symbol-dce | talos-opt | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 5.5/6.26/6.43/8.3.2: legacy source objects use caller
 // scope; the destination's declaration/catalog scope remains unchanged.

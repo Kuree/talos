@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang --std=1800-2023 %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang --std=1800-2023 -DLISTCLOCK %s | FileCheck %s --check-prefix=LISTCLOCK
+// RUN: talos -emit-talos --std=1800-2023 %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos --std=1800-2023 -DLISTCLOCK %s | FileCheck %s --check-prefix=LISTCLOCK
 
 `ifdef LISTCLOCK
 module top;
@@ -11,7 +11,7 @@ module top;
   endproperty
   inferred_list: assert property (with_list());
 endmodule
-// LISTCLOCK: slang.statement.concurrent_assertion {{.*}}simulation.vpi_assertion_clock_origin = true
+// LISTCLOCK: talos.sv.statement.concurrent_assertion {{.*}}simulation.vpi_assertion_clock_origin = true
 `else
 module top;
   bit clk, a, b;

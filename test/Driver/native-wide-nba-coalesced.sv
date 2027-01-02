@@ -5,7 +5,7 @@
 // RUN: %t.two | FileCheck %s
 // RUN: talos -O3 --vpi=off --native-scheduler=eval -emit-llvm %s -o %t.ll
 // RUN: FileCheck %s --check-prefix=IR --implicit-check-not=__talos_eval_ordered_nba_queue_v1 --implicit-check-not=talos_rt_v1_eval_nba_reserve < %t.ll
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=SUMMARY
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=SUMMARY
 
 // IEEE 1800-2023 4.3, 4.6(b), 4.9.4, 9.2.2.3 and 10.4.2: repeated
 // whole-root NBA captures may retain the last value when intermediate values

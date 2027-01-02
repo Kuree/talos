@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: talos -emit-talos %s -o %t.talos.mlir
 module child #(parameter N = 3, type U = int);
 endmodule

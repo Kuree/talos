@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 
 // IEEE 1800-2023 6.3.1 and 10.4.2: when eight or more scalar NBA roots would

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-talos %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 -o /dev/null 2>&1 | FileCheck %s
 
 // randc properties wider than 32 bits are rejected (IEEE 1800-2023 18.4.2
 // lets an implementation limit randc to no fewer than 8 bits).

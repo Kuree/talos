@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // IEEE 1801-2018 6.26/5.10: update/refinement and function-reference rules.
 // 5.5: supply sets share the current object namespace. 6.10/6.43: modern
 // associations and legacy primary binding observe the same connections.

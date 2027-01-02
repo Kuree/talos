@@ -4,7 +4,7 @@
 // RUN: %t.native | FileCheck %s
 // RUN: talos --upf %t/power.upf -O0 --execution-tier=bytecode %t/design.sv -o %t.bc
 // RUN: %t.bc | FileCheck %s
-// RUN: talos --upf %t/power.upf -emit-slang --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: talos --upf %t/power.upf -emit-talos --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 6.16/6.45: each physical boundary receives isolation,
 // including late members. Resolve controls in the original caller scope,
 // independently of each leaf domain's HDL scope and parent placement.

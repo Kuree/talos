@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3' | FileCheck %s
 
 // IEEE 1800-2023 4.6(b), 9.4.2.3: iff samples en when clk changes,
 // before the following source-ordered NBA changes en. A later en change

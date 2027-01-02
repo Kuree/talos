@@ -1,6 +1,6 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DLOCAL %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=LOCAL
-// RUN: talos -emit-slang -DPROCEDURAL %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=PROCEDURAL
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DLOCAL %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=LOCAL
+// RUN: talos -emit-talos -DPROCEDURAL %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=PROCEDURAL
 
 // IEEE 1800-2023 16.12.5, 16.12.17: a property nesting implications or recursing
 // has no bounded monitor. It compiles to an automaton whose state holds the count

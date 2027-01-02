@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s
 
 // A design that uses none of these features carries no record of them: not the
 // delay mode of IEEE 1800-2023 E.4 to E.7, nor the mark that lets a procedural
@@ -14,6 +14,6 @@ endmodule
 
 // CHECK-NOT: vpi_def_delay_mode
 // CHECK-NOT: is_from_assertion
-// CHECK: slang.symbol.root
+// CHECK: talos.sv.symbol.root
 // CHECK-NOT: vpi_def_delay_mode
 // CHECK-NOT: is_from_assertion

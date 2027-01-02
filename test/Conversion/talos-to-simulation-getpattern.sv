@@ -1,11 +1,11 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -emit-slang -DNOCONCAT %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DOPERATOR %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DPROCEDURAL %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DNOELEMENT %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DPACKEDBIT %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DVARIABLE %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
-// RUN: talos -emit-slang -DVECTORNET %s | not talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -emit-talos -DNOCONCAT %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DOPERATOR %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DPROCEDURAL %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DNOELEMENT %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DPACKEDBIT %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DVARIABLE %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
+// RUN: talos -emit-talos -DVECTORNET %s | not talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 2>&1 | FileCheck %s --check-prefix=ERR
 
 // IEEE 1800-2023 D.3: $getpattern may only be used in a continuous assignment
 // whose left-hand side is a concatenation of scalar nets, with a memory element

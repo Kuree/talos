@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval opt-level=2 timing=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval opt-level=2 timing=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s < %t.trace
 
 // A completed initial procedure (IEEE 1800-2023 9.2.1) cannot disturb

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 timing=true' --mlir-print-ir-after=talos-sim-specialize-static-state-nba -o /dev/null 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 timing=true' --mlir-print-ir-after=talos-sim-specialize-static-state-nba -o /dev/null 2> %t.trace
 // RUN: FileCheck %s < %t.trace
 // RUN: FileCheck %s --check-prefix=IR < %t.trace
 

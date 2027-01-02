@@ -6,7 +6,7 @@
 // RUN: %t.native | FileCheck %S/upf-composite-isolation.test
 // RUN: talos --upf %t/power.upf --upf %t/intent/retention.upf -O0 --execution-tier=bytecode %t/design.sv -o %t.bc
 // RUN: %t.bc | FileCheck %S/upf-composite-isolation.test
-// RUN: talos --upf %t/power.upf --upf %t/intent/retention.upf -emit-slang --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: talos --upf %t/power.upf --upf %t/intent/retention.upf -emit-talos --mlir-verify-each %t/design.sv -o - | FileCheck %s --check-prefix=IR
 // Physical domain ownership and original command scope are distinct. Both
 // retention controls and the update rule keep the top-level caller scope;
 // shadow child controls must not freeze the initial register write.

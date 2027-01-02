@@ -3,7 +3,7 @@ include(${PROJECT_SOURCE_DIR}/cmake/GenerateSlangASTOps.cmake)
 set(_talos_ast_ops_td "${CMAKE_CURRENT_BINARY_DIR}/TalosASTOps.td")
 talos_generate_slang_ast_ops(talos "${_talos_ast_ops_td}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  ${PROJECT_SOURCE_DIR}/include/talos/Dialect/Slang/SlangASTNodes.def
+  ${PROJECT_SOURCE_DIR}/include/talos/Dialect/Talos/SlangASTNodes.def
 )
 
 set(LLVM_TARGET_DEFINITIONS TalosEnums.td)
@@ -40,5 +40,13 @@ mlir_tablegen(TalosDialect.h.inc -gen-dialect-decls
 mlir_tablegen(TalosDialect.cpp.inc -gen-dialect-defs
               -dialect=talos)
 add_public_tablegen_target(TalosDialectIncGen)
+
+add_custom_target(check-slang-ast-inventory
+  COMMAND ${CMAKE_COMMAND}
+    -DSLANG_AST_VISITOR=${TALOS_SLANG_INCLUDE_DIR}/slang/ast/ASTVisitor.h
+    -DTALOS_AST_INVENTORY=${PROJECT_SOURCE_DIR}/include/talos/Dialect/Talos/SlangASTNodes.def
+    -P ${PROJECT_SOURCE_DIR}/cmake/CheckSlangASTInventory.cmake
+  VERBATIM
+)
 
 add_subdirectory(Transforms)

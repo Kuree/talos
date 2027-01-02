@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o - | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %s -o - | FileCheck %s --check-prefix=SEMANTIC
 module top;
   int data[2];
@@ -9,11 +9,11 @@ module top;
     each: foreach (data[j]) data[j] = j;
   end
 endmodule
-// SLANG: slang.statement.block <{{.*}}is_implicit_loop_scope
-// SLANG: slang.statement.for_loop <{{.*}}has_local_variables = true
-// SLANG: slang.statement.for_loop <{has_condition = true, initializer_count = 1 : i64
-// SLANG: slang.statement.block <{{.*}}is_implicit_loop_scope
-// SLANG: slang.statement.foreach_loop
+// SLANG: talos.sv.statement.block <{{.*}}is_implicit_loop_scope
+// SLANG: talos.sv.statement.for_loop <{{.*}}has_local_variables = true
+// SLANG: talos.sv.statement.for_loop <{has_condition = true, initializer_count = 1 : i64
+// SLANG: talos.sv.statement.block <{{.*}}is_implicit_loop_scope
+// SLANG: talos.sv.statement.foreach_loop
 // SEMANTIC: talos.sv.statement.block <{{.*}}is_implicit_loop_scope
 // SEMANTIC: talos.sv.statement.for_loop <{{.*}}has_local_variables = true
 // SEMANTIC: talos.sv.statement.for_loop <{has_condition = true, initializer_count = 1 : i64

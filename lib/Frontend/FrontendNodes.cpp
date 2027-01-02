@@ -471,9 +471,9 @@ getDeclaredTimePrecision(const slang::ast::Compilation &compilation) {
   return visitor.precision;
 }
 
-std::optional<slangir::CoverageOptionKind>
+std::optional<ir::SVCoverageOptionKind>
 convertCoverageOptionName(std::string_view name) {
-  using Kind = slangir::CoverageOptionKind;
+  using Kind = ir::SVCoverageOptionKind;
   return llvm::StringSwitch<std::optional<Kind>>(name)
       .Case("name", Kind::Name)
       .Case("weight", Kind::Weight)
@@ -556,9 +556,9 @@ inline constexpr bool isInvalidSemanticNode =
     if constexpr (isInvalidSemanticNode<slang::ast::CppType>)                  \
       recordInvalidNode(node, #CppType);                                       \
     else                                                                       \
-      importNode<slangir::CppType##Op>(node);                                  \
+      importNode<ir::SV##CppType##Op>(node);                                   \
   }
-#include "talos/Dialect/Slang/SlangASTNodes.def"
+#include "talos/Dialect/Talos/SlangASTNodes.def"
 #undef SLANG_AST_NODE
 
 void SlangASTImporter::handle(const slang::ast::InvalidStatement &node) {
@@ -738,7 +738,7 @@ void SlangASTImporter::addRepetition(
   if (!repetition)
     return;
   attrs.set(Op::getRepetitionKindAttrName(operationName),
-            slangir::SequenceRepetitionKindAttr::get(
+            ir::SVSequenceRepetitionKindAttr::get(
                 builder.getContext(), convertEnum(repetition->kind)));
   if (lexicalBounds) {
     attrs.set(Op::getLexicalBoundsAttrName(operationName), lexicalBounds);
@@ -869,7 +869,7 @@ void SlangASTImporter::addInstanceBodyAttributes(
 void SlangASTImporter::addParameterAttributes(
     const slang::ast::ParameterSymbol &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::ParameterSymbolOp;
+  using Op = ir::SVParameterSymbolOp;
   // IEEE 1800-2023 37.28 distinguishes a directly declared packed range
   // from the resolved range of a built-in or typedef type. Inspect only
   // dimensions written on this declaration; resolved dimensions would
@@ -962,7 +962,7 @@ getClockingOutputBits(const slang::ast::ClockVarSymbol &clockVar,
 
 void SlangASTImporter::addMemberAccessAttributes(
     const slang::ast::MemberAccessExpression &node, NamedAttrList &attrs) {
-  using Op = slangir::MemberAccessExpressionOp;
+  using Op = ir::SVMemberAccessExpressionOp;
   setReferencedSymbol<Op>(attrs, node.member);
   // Preserve qualification and conditional expressions for inferred-event
   // diagnostics. Arguments of calls are abbreviated at the use.
@@ -979,8 +979,8 @@ void SlangASTImporter::addMemberAccessAttributes(
   if (node.member.kind == slang::ast::SymbolKind::ModportPort) {
     const auto &port = node.member.template as<slang::ast::ModportPortSymbol>();
     attrs.set("virtual_interface_access_direction",
-              slangir::ArgumentDirectionAttr::get(builder.getContext(),
-                                                  convertEnum(port.direction)));
+              ir::SVArgumentDirectionAttr::get(builder.getContext(),
+                                               convertEnum(port.direction)));
     if (const slang::ast::Scope *scope = port.getParentScope())
       attrs.set("virtual_interface_modport",
                 builder.getStringAttr(scope->asSymbol().name));
@@ -1017,7 +1017,7 @@ void SlangASTImporter::addMemberAccessAttributes(
       }
     }
     attrs.set("virtual_interface_access_direction",
-              slangir::ArgumentDirectionAttr::get(
+              ir::SVArgumentDirectionAttr::get(
                   builder.getContext(), convertEnum(clockVar.direction)));
     attrs.set("virtual_interface_clocking", builder.getUnitAttr());
     const slang::ast::Type &receiverType =
@@ -1046,9 +1046,9 @@ void SlangASTImporter::addMemberAccessAttributes(
     }
     auto addSkew = [&](StringRef prefix, const slang::ast::ClockingSkew &skew,
                        bool defaultOneStep) {
-      attrs.set((prefix + "_edge").str(),
-                slangir::EdgeKindAttr::get(builder.getContext(),
-                                           convertEnum(skew.edge)));
+      attrs.set(
+          (prefix + "_edge").str(),
+          ir::EdgeKindAttr::get(builder.getContext(), convertEnum(skew.edge)));
       if (!skew.delay) {
         if (!skew.hasValue() && defaultOneStep)
           attrs.set((prefix + "_one_step").str(), builder.getUnitAttr());
@@ -1111,11 +1111,11 @@ void SlangASTImporter::addMemberAccessAttributes(
 void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
                                          NamedAttrList &attrs,
                                          OperationName operationName) {
-  using Op = slangir::CallExpressionOp;
+  using Op = ir::SVCallExpressionOp;
   if (node.isSystemCall() && node.getSubroutineName() == "$dumpvars" &&
       node.type->isError())
     attrs.set("semantic_type",
-              TypeAttr::get(slangir::VoidType::get(builder.getContext())));
+              TypeAttr::get(ir::VoidType::get(builder.getContext())));
   SET_OP_ATTR(CalleeName, builder.getStringAttr(node.getSubroutineName()));
   SET_OP_ATTR(IsSystemCall, builder.getBoolAttr(node.isSystemCall()));
   if (const auto *system =
@@ -1141,7 +1141,7 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
       SET_OP_ATTR(IsBuiltinMethod, builder.getUnitAttr());
   }
   SET_OP_ATTR(SubroutineKind,
-              slangir::SubroutineKindAttr::get(
+              ir::SVSubroutineKindAttr::get(
                   builder.getContext(), convertEnum(node.getSubroutineKind())));
   SET_OP_ATTR(ArgumentCount,
               builder.getI64IntegerAttr(node.arguments().size()));
@@ -1285,20 +1285,20 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
         node.arguments().front()->type->getCanonicalType();
     const slang::ast::Type &sourceType =
         node.arguments()[1]->type->getCanonicalType();
-    slangir::DynamicCastKind kind;
+    ir::SVDynamicCastKind kind;
     if (!destinationType.isClass()) {
       if (destinationType.isEnum() && sourceType.isIntegral())
-        kind = slangir::DynamicCastKind::EnumMembership;
+        kind = ir::SVDynamicCastKind::EnumMembership;
       else if ((destinationType.isSingular() && sourceType.isSingular()
                     ? destinationType.isCastCompatible(sourceType)
                     : destinationType.isAssignmentCompatible(sourceType)))
-        kind = slangir::DynamicCastKind::AlwaysSuccess;
+        kind = ir::SVDynamicCastKind::AlwaysSuccess;
       else
-        kind = slangir::DynamicCastKind::AlwaysFail;
+        kind = ir::SVDynamicCastKind::AlwaysFail;
     } else if (destinationType.isAssignmentCompatible(sourceType)) {
-      kind = slangir::DynamicCastKind::AlwaysSuccess;
+      kind = ir::SVDynamicCastKind::AlwaysSuccess;
     } else if (!sourceType.isClass()) {
-      kind = slangir::DynamicCastKind::AlwaysFail;
+      kind = ir::SVDynamicCastKind::AlwaysFail;
     } else {
       // IEEE 1800-2023 8.16, 8.26.5: a downcast, or a cast to or from an
       // interface class, succeeds when the referenced object's class is
@@ -1310,12 +1310,12 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
       bool interfaceCast = (source.isInterface || destination.isInterface) &&
                            !source.isFinal && !destination.isFinal;
       kind = sourceType.isAssignmentCompatible(destinationType) || interfaceCast
-                 ? slangir::DynamicCastKind::ClassRuntime
-                 : slangir::DynamicCastKind::AlwaysFail;
+                 ? ir::SVDynamicCastKind::ClassRuntime
+                 : ir::SVDynamicCastKind::AlwaysFail;
     }
     SET_OP_ATTR(DynamicCastKind,
-                slangir::DynamicCastKindAttr::get(builder.getContext(), kind));
-    if (kind == slangir::DynamicCastKind::EnumMembership) {
+                ir::SVDynamicCastKindAttr::get(builder.getContext(), kind));
+    if (kind == ir::SVDynamicCastKind::EnumMembership) {
       SmallVector<Attribute> values;
       for (const slang::ast::EnumValueSymbol &value :
            destinationType.as<slang::ast::EnumType>()
@@ -1462,7 +1462,7 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
 void SlangASTImporter::addInstanceAttributes(
     const slang::ast::InstanceSymbol &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::InstanceSymbolOp;
+  using Op = ir::SVInstanceSymbolOp;
   setReferencedSymbol<Op>(attrs, node.getDefinition());
   SET_OP_ATTR(IsUninstantiated,
               builder.getBoolAttr(node.body.flags.has(
@@ -1529,7 +1529,7 @@ void SlangASTImporter::addInstanceAttributes(
 void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
                                         NamedAttrList &attrs,
                                         OperationName operationName) {
-  using Op = slangir::NetSymbolOp;
+  using Op = ir::SVNetSymbolOp;
   // IEEE 1800-2023 3.12.1 and 26.2. A net declaration assignment is
   // a continuous process and is prohibited at compilation-unit scope.
   if (const auto *scope = node.getParentScope();
@@ -1544,15 +1544,15 @@ void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
     }
   }
   SET_OP_ATTR(NetKind,
-              slangir::NetKindAttr::get(builder.getContext(),
-                                        convertEnum(node.netType.netKind)));
+              ir::SVNetKindAttr::get(builder.getContext(),
+                                     convertEnum(node.netType.netKind)));
   SET_OP_ATTR(IsImplicit, builder.getBoolAttr(node.isImplicit));
   if (node.getDeclaredType()->getFlags().has(
           slang::ast::DeclaredTypeFlags::ImplicitInputNet))
     attrs.set("inferred_input_net", builder.getUnitAttr());
   if (node.expansionHint != slang::ast::NetSymbol::None)
     SET_OP_ATTR(ExpansionHint,
-                slangir::NetExpansionHintAttr::get(
+                ir::SVNetExpansionHintAttr::get(
                     builder.getContext(), convertEnum(node.expansionHint)));
   if (node.netType.netKind == slang::ast::NetType::UserDefined)
     setSymbolReference(attrs, node.netType,
@@ -1567,17 +1567,17 @@ void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
   if (std::optional<slang::ast::ChargeStrength> charge =
           node.getChargeStrength()) {
     SET_OP_ATTR(ChargeStrength,
-                slangir::ChargeStrengthAttr::get(builder.getContext(),
-                                                 convertEnum(*charge)));
+                ir::SVChargeStrengthAttr::get(builder.getContext(),
+                                              convertEnum(*charge)));
   } else {
     if (strength0)
       SET_OP_ATTR(DriveStrength0,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength0)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength0)));
     if (strength1)
       SET_OP_ATTR(DriveStrength1,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength1)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength1)));
   }
   if (const slang::ast::TimingControl *delay = node.getDelay();
       delay && !addPropagationDelay(attrs, delay, node)) {
@@ -1598,7 +1598,7 @@ void SlangASTImporter::addNetAttributes(const slang::ast::NetSymbol &node,
 void SlangASTImporter::addDisableAttributes(
     const slang::ast::DisableStatement &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::DisableStatementOp;
+  using Op = ir::SVDisableStatementOp;
   const slang::ast::Symbol *targetSymbol = node.target.getSymbolReference();
   if (targetSymbol)
     setSymbolReference(attrs, *targetSymbol,
@@ -1646,7 +1646,7 @@ void SlangASTImporter::addDisableAttributes(
 void SlangASTImporter::addCheckerInstanceAttributes(
     const slang::ast::CheckerInstanceSymbol &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::CheckerInstanceSymbolOp;
+  using Op = ir::SVCheckerInstanceSymbolOp;
   setSymbolReference(attrs, node.body.checker,
                      Op::getReferencedCheckerSymbolAttrName(operationName),
                      Op::getReferencedCheckerPathAttrName(operationName));
@@ -1723,7 +1723,7 @@ void SlangASTImporter::addCheckerInstanceAttributes(
 void SlangASTImporter::addClassTypeAttributes(const slang::ast::ClassType &node,
                                               NamedAttrList &attrs,
                                               OperationName operationName) {
-  using Op = slangir::ClassTypeOp;
+  using Op = ir::SVClassTypeOp;
   addClassSpecializationName(attrs, node);
   SET_OP_ATTR(IsAbstract, builder.getBoolAttr(node.isAbstract));
   SET_OP_ATTR(IsInterface, builder.getBoolAttr(node.isInterface));
@@ -1774,7 +1774,7 @@ void SlangASTImporter::addClassTypeAttributes(const slang::ast::ClassType &node,
 void SlangASTImporter::addCovergroupTypeAttributes(
     const slang::ast::CovergroupType &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::CovergroupTypeOp;
+  using Op = ir::SVCovergroupTypeOp;
   if (const slang::ast::Type *base = node.getBaseGroup())
     SET_OP_ATTR(BaseGroup, TypeAttr::get(typeConverter.convert(*base)));
   SET_OP_ATTR(ConstructorArgumentCount,
@@ -1805,7 +1805,7 @@ void SlangASTImporter::addCovergroupTypeAttributes(
   currentPendingReferenceArrays.push_back(
       {std::move(sampleFormals), Op::getSampleFormalsAttrName(operationName)});
 
-  slangir::CoverageEventKind eventKind = slangir::CoverageEventKind::None;
+  ir::SVCoverageEventKind eventKind = ir::SVCoverageEventKind::None;
   if (const auto *syntax =
           node.getSyntax()
               ? node.getSyntax()
@@ -1813,17 +1813,17 @@ void SlangASTImporter::addCovergroupTypeAttributes(
                         slang::syntax::CovergroupDeclarationSyntax>()
               : nullptr) {
     if (syntax->extends)
-      eventKind = slangir::CoverageEventKind::Inherited;
+      eventKind = ir::SVCoverageEventKind::Inherited;
     else if (syntax->event && syntax->event->kind ==
                                   slang::syntax::SyntaxKind::WithFunctionSample)
-      eventKind = slangir::CoverageEventKind::CustomSample;
+      eventKind = ir::SVCoverageEventKind::CustomSample;
     else if (syntax->event && syntax->event->kind ==
                                   slang::syntax::SyntaxKind::BlockCoverageEvent)
-      eventKind = slangir::CoverageEventKind::Block;
+      eventKind = ir::SVCoverageEventKind::Block;
     else if (syntax->event)
-      eventKind = slangir::CoverageEventKind::Clocking;
+      eventKind = ir::SVCoverageEventKind::Clocking;
   }
-  SET_OP_ATTR(CoverageEventKind, slangir::CoverageEventKindAttr::get(
+  SET_OP_ATTR(CoverageEventKind, ir::SVCoverageEventKindAttr::get(
                                      builder.getContext(), eventKind));
   SET_OP_ATTR(HasCoverageEvent,
               builder.getBoolAttr(node.getCoverageEvent() != nullptr));
@@ -1832,8 +1832,8 @@ void SlangASTImporter::addCovergroupTypeAttributes(
 void SlangASTImporter::addCoverageBinAttributes(
     const slang::ast::CoverageBinSymbol &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::CoverageBinSymbolOp;
-  SET_OP_ATTR(BinsKind, slangir::CoverageBinKindAttr::get(
+  using Op = ir::SVCoverageBinSymbolOp;
+  SET_OP_ATTR(BinsKind, ir::SVCoverageBinKindAttr::get(
                             builder.getContext(), convertEnum(node.binsKind)));
   SET_OP_ATTR(IsArray, builder.getBoolAttr(node.isArray));
   SET_OP_ATTR(IsWildcard, builder.getBoolAttr(node.isWildcard));
@@ -1855,21 +1855,21 @@ void SlangASTImporter::addCoverageBinAttributes(
   // flat AST region cannot otherwise express.  Consumers must validate
   // this inventory rather than depending on Slang's visitation order.
   SmallVector<int64_t> childRoles;
-  auto addRole = [&](slangir::CoverageBinChildRole role) {
+  auto addRole = [&](ir::SVCoverageBinChildRole role) {
     childRoles.push_back(static_cast<int64_t>(role));
   };
   if (node.getIffExpr())
-    addRole(slangir::CoverageBinChildRole::Iff);
+    addRole(ir::SVCoverageBinChildRole::Iff);
   if (node.getNumberOfBinsExpr())
-    addRole(slangir::CoverageBinChildRole::NumberOfBins);
+    addRole(ir::SVCoverageBinChildRole::NumberOfBins);
   if (node.getSetCoverageExpr())
-    addRole(slangir::CoverageBinChildRole::SetCoverage);
+    addRole(ir::SVCoverageBinChildRole::SetCoverage);
   if (node.getWithExpr())
-    addRole(slangir::CoverageBinChildRole::With);
+    addRole(ir::SVCoverageBinChildRole::With);
   if (node.getCrossSelectExpr())
-    addRole(slangir::CoverageBinChildRole::CrossSelect);
+    addRole(ir::SVCoverageBinChildRole::CrossSelect);
   for ([[maybe_unused]] const slang::ast::Expression *value : node.getValues())
-    addRole(slangir::CoverageBinChildRole::Value);
+    addRole(ir::SVCoverageBinChildRole::Value);
   // IEEE 1800-2023 19.5.4, 19.5.7: x and z bits of a bin value are a
   // wildcard pattern, or make a non-wildcard bin drop the value.
   auto markPattern = [&](const slang::ast::Expression *value) {
@@ -1926,11 +1926,11 @@ void SlangASTImporter::addCoverageBinAttributes(
       transitionRangeHasRepeatFrom.push_back(range.repeatFrom != nullptr);
       transitionRangeHasRepeatTo.push_back(range.repeatTo != nullptr);
       for ([[maybe_unused]] const slang::ast::Expression *item : range.items)
-        addRole(slangir::CoverageBinChildRole::TransitionItem);
+        addRole(ir::SVCoverageBinChildRole::TransitionItem);
       if (range.repeatFrom)
-        addRole(slangir::CoverageBinChildRole::TransitionRepeatFrom);
+        addRole(ir::SVCoverageBinChildRole::TransitionRepeatFrom);
       if (range.repeatTo)
-        addRole(slangir::CoverageBinChildRole::TransitionRepeatTo);
+        addRole(ir::SVCoverageBinChildRole::TransitionRepeatTo);
     }
   }
   SET_OP_ATTR(ChildRoles, builder.getDenseI64ArrayAttr(childRoles));
@@ -1949,7 +1949,7 @@ void SlangASTImporter::addCoverageBinAttributes(
 void SlangASTImporter::addAssertionInstanceAttributes(
     const slang::ast::AssertionInstanceExpression &node, NamedAttrList &attrs,
     OperationName operationName) {
-  using Op = slangir::AssertionInstanceExpressionOp;
+  using Op = ir::SVAssertionInstanceExpressionOp;
   setReferencedSymbol<Op>(attrs, node.symbol);
   SmallVector<Attribute> formalSymbols;
   SmallVector<Attribute> formalPaths;
@@ -2242,12 +2242,12 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     auto [strength0, strength1] = node.getDriveStrength();
     if (strength0)
       SET_OP_ATTR(DriveStrength0,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength0)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength0)));
     if (strength1)
       SET_OP_ATTR(DriveStrength1,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength1)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength1)));
     const auto *primitive = reflection::findVPIBuiltinPrimitive(
         std::string_view(node.primitiveType.name));
     bool reflectDelay =
@@ -2272,11 +2272,11 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
 
   if constexpr (std::derived_from<T, slang::ast::VariableSymbol>) {
     SET_OP_ATTR(Lifetime,
-                slangir::VariableLifetimeAttr::get(builder.getContext(),
-                                                   convertEnum(node.lifetime)));
+                ir::SVVariableLifetimeAttr::get(builder.getContext(),
+                                                convertEnum(node.lifetime)));
     SET_OP_ATTR(RandMode,
-                slangir::RandModeAttr::get(builder.getContext(),
-                                           convertEnum(node.getRandMode())));
+                ir::SVRandModeAttr::get(builder.getContext(),
+                                        convertEnum(node.getRandMode())));
     using VF = slang::ast::VariableFlags;
     if (node.flags.has(VF::Const))
       SET_OP_ATTR(IsConst, builder.getUnitAttr());
@@ -2316,8 +2316,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
 
   if constexpr (std::same_as<T, slang::ast::ClassPropertySymbol>) {
     SET_OP_ATTR(MemberVisibility,
-                slangir::VisibilityAttr::get(builder.getContext(),
-                                             convertEnum(node.visibility)));
+                ir::SVVisibilityAttr::get(builder.getContext(),
+                                          convertEnum(node.visibility)));
   } else if constexpr (std::same_as<T, slang::ast::FieldSymbol>) {
     SET_OP_ATTR(BitOffset, builder.getI64IntegerAttr(node.bitOffset));
     SET_OP_ATTR(FieldIndex, builder.getI64IntegerAttr(node.fieldIndex));
@@ -2593,12 +2593,12 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     auto [strength0, strength1] = node.getDriveStrength();
     if (strength0)
       SET_OP_ATTR(DriveStrength0,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength0)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength0)));
     if (strength1)
       SET_OP_ATTR(DriveStrength1,
-                  slangir::DriveStrengthAttr::get(builder.getContext(),
-                                                  convertEnum(*strength1)));
+                  ir::SVDriveStrengthAttr::get(builder.getContext(),
+                                               convertEnum(*strength1)));
     if (const slang::ast::TimingControl *delay = node.getDelay();
         delay && !addPropagationDelay(attrs, delay, node)) {
       slang::SourceRange range = getSourceRange(*delay);
@@ -2618,10 +2618,10 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   }
 
   if constexpr (std::same_as<T, slang::ast::UnaryExpression>) {
-    SET_OP_ATTR(OperatorKind, slangir::UnaryOperatorAttr::get(
+    SET_OP_ATTR(OperatorKind, ir::SVUnaryOperatorAttr::get(
                                   builder.getContext(), convertEnum(node.op)));
   } else if constexpr (std::same_as<T, slang::ast::BinaryExpression>) {
-    SET_OP_ATTR(OperatorKind, slangir::BinaryOperatorAttr::get(
+    SET_OP_ATTR(OperatorKind, ir::SVBinaryOperatorAttr::get(
                                   builder.getContext(), convertEnum(node.op)));
     // IEEE 1800-2023 11.4.6: the right operand's x and z bits do not care.
     if (twoState && (node.op == slang::ast::BinaryOperator::WildcardEquality ||
@@ -2641,13 +2641,13 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T, slang::ast::AssignmentExpression>) {
     if (node.op)
       SET_OP_ATTR(OperatorKind,
-                  slangir::BinaryOperatorAttr::get(builder.getContext(),
-                                                   convertEnum(*node.op)));
+                  ir::SVBinaryOperatorAttr::get(builder.getContext(),
+                                                convertEnum(*node.op)));
     SET_OP_ATTR(AssignmentKind,
-                slangir::AssignmentKindAttr::get(
+                ir::SVAssignmentKindAttr::get(
                     builder.getContext(),
-                    node.isNonBlocking() ? slangir::AssignmentKind::Nonblocking
-                                         : slangir::AssignmentKind::Blocking));
+                    node.isNonBlocking() ? ir::SVAssignmentKind::Nonblocking
+                                         : ir::SVAssignmentKind::Blocking));
     SET_OP_ATTR(HasTimingControl,
                 builder.getBoolAttr(node.timingControl != nullptr));
     // IEEE 1800-2023 14.16: the cycle delay of a synchronous drive counts
@@ -2658,8 +2658,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       synchronousDriveCycles.insert(node.timingControl);
   } else if constexpr (std::same_as<T, slang::ast::BlockStatement>) {
     SET_OP_ATTR(BlockKind,
-                slangir::StatementBlockKindAttr::get(
-                    builder.getContext(), convertEnum(node.blockKind)));
+                ir::SVStatementBlockKindAttr::get(builder.getContext(),
+                                                  convertEnum(node.blockKind)));
     if (node.blockSymbol) {
       if (const auto *syntax = node.blockSymbol->getSyntax()) {
         using namespace slang::syntax;
@@ -2704,7 +2704,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(IsNonblocking, builder.getBoolAttr(node.isNonBlocking));
     SET_OP_ATTR(HasTimingControl, builder.getBoolAttr(node.timing != nullptr));
   } else if constexpr (std::same_as<T, slang::ast::RangeSelectExpression>) {
-    SET_OP_ATTR(SelectionKind, slangir::RangeSelectionKindAttr::get(
+    SET_OP_ATTR(SelectionKind, ir::SVRangeSelectionKindAttr::get(
                                    builder.getContext(),
                                    convertEnum(node.getSelectionKind())));
   } else if constexpr (std::same_as<T, slang::ast::NewClassExpression>) {
@@ -2715,11 +2715,11 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                 std::same_as<T, slang::ast::MultiPortSymbol> ||
                 std::same_as<T, slang::ast::FormalArgumentSymbol>) {
     SET_OP_ATTR(Direction,
-                slangir::ArgumentDirectionAttr::get(
-                    builder.getContext(), convertEnum(node.direction)));
+                ir::SVArgumentDirectionAttr::get(builder.getContext(),
+                                                 convertEnum(node.direction)));
   } else if constexpr (std::same_as<T, slang::ast::DefinitionSymbol>) {
     SET_OP_ATTR(DefinitionKind,
-                slangir::DefinitionKindAttr::get(
+                ir::SVDefinitionKindAttr::get(
                     builder.getContext(), convertEnum(node.definitionKind)));
   } else if constexpr (std::same_as<T, slang::ast::ProceduralBlockSymbol>) {
     // IEEE 1800-2023 16.4.3: a static deferred assertion is treated as if it
@@ -2758,12 +2758,12 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
         procedureKind = slang::ast::ProceduralBlockKind::AlwaysComb;
     }
     SET_OP_ATTR(ProcedureKind,
-                slangir::ProceduralBlockKindAttr::get(
-                    builder.getContext(), convertEnum(procedureKind)));
+                ir::SVProceduralBlockKindAttr::get(builder.getContext(),
+                                                   convertEnum(procedureKind)));
   } else if constexpr (std::same_as<T, slang::ast::StatementBlockSymbol>) {
     SET_OP_ATTR(BlockKind,
-                slangir::StatementBlockKindAttr::get(
-                    builder.getContext(), convertEnum(node.blockKind)));
+                ir::SVStatementBlockKindAttr::get(builder.getContext(),
+                                                  convertEnum(node.blockKind)));
     if (collectVPIReflection && !node.name.empty()) {
       using namespace slang::syntax;
       if (const SyntaxNode *syntax = node.getSyntax();
@@ -2784,7 +2784,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T, slang::ast::SubroutineSymbol> ||
                        std::same_as<T, slang::ast::MethodPrototypeSymbol>) {
     SET_OP_ATTR(SubroutineKind,
-                slangir::SubroutineKindAttr::get(
+                ir::SVSubroutineKindAttr::get(
                     builder.getContext(), convertEnum(node.subroutineKind)));
   }
 
@@ -2792,8 +2792,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                 std::same_as<T, slang::ast::MethodPrototypeSymbol>) {
     using MF = slang::ast::MethodFlags;
     SET_OP_ATTR(MemberVisibility,
-                slangir::VisibilityAttr::get(builder.getContext(),
-                                             convertEnum(node.visibility)));
+                ir::SVVisibilityAttr::get(builder.getContext(),
+                                          convertEnum(node.visibility)));
     if (node.isVirtual())
       SET_OP_ATTR(IsVirtual, builder.getUnitAttr());
     if (node.flags.has(MF::Virtual))
@@ -2842,7 +2842,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   if constexpr (std::same_as<T, slang::ast::SubroutineSymbol>) {
     using MF = slang::ast::MethodFlags;
     SET_OP_ATTR(DefaultLifetime,
-                slangir::VariableLifetimeAttr::get(
+                ir::SVVariableLifetimeAttr::get(
                     builder.getContext(), convertEnum(node.defaultLifetime)));
     if (node.flags.has(MF::Randomize))
       SET_OP_ATTR(IsRandomize, builder.getUnitAttr());
@@ -2934,22 +2934,22 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(IndexMethodName, builder.getStringAttr(node.indexMethodName));
   } else if constexpr (std::same_as<T, slang::ast::ClockVarSymbol>) {
     SET_OP_ATTR(Direction,
-                slangir::ArgumentDirectionAttr::get(
-                    builder.getContext(), convertEnum(node.direction)));
+                ir::SVArgumentDirectionAttr::get(builder.getContext(),
+                                                 convertEnum(node.direction)));
     SET_OP_ATTR(InputEdge,
-                slangir::EdgeKindAttr::get(builder.getContext(),
-                                           convertEnum(node.inputSkew.edge)));
+                ir::EdgeKindAttr::get(builder.getContext(),
+                                      convertEnum(node.inputSkew.edge)));
     SET_OP_ATTR(OutputEdge,
-                slangir::EdgeKindAttr::get(builder.getContext(),
-                                           convertEnum(node.outputSkew.edge)));
+                ir::EdgeKindAttr::get(builder.getContext(),
+                                      convertEnum(node.outputSkew.edge)));
     SET_OP_ATTR(HasInputDelay,
                 builder.getBoolAttr(node.inputSkew.delay != nullptr));
     SET_OP_ATTR(HasOutputDelay,
                 builder.getBoolAttr(node.outputSkew.delay != nullptr));
   } else if constexpr (std::same_as<T, slang::ast::ModportPortSymbol>) {
     attrs.set("direction",
-              slangir::ArgumentDirectionAttr::get(builder.getContext(),
-                                                  convertEnum(node.direction)));
+              ir::SVArgumentDirectionAttr::get(builder.getContext(),
+                                               convertEnum(node.direction)));
     if (const slang::syntax::SyntaxNode *syntax = node.getSyntax();
         syntax &&
         syntax->kind == slang::syntax::SyntaxKind::ModportExplicitPort)
@@ -2960,8 +2960,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     auto retainDefaultEdge = [&](StringRef attr,
                                  slang::ast::ClockingSkew skew) {
       auto edge = convertEnum(skew.edge);
-      if (edge != slangir::EdgeKind::None)
-        attrs.set(attr, slangir::EdgeKindAttr::get(builder.getContext(), edge));
+      if (edge != ir::EdgeKind::Change)
+        attrs.set(attr, ir::EdgeKindAttr::get(builder.getContext(), edge));
     };
     retainDefaultEdge("clocking_default_input_edge",
                       node.getDefaultInputSkew());
@@ -2980,7 +2980,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T, slang::ast::AssertionPortSymbol>) {
     if (node.direction)
       SET_OP_ATTR(Direction,
-                  slangir::ArgumentDirectionAttr::get(
+                  ir::SVArgumentDirectionAttr::get(
                       builder.getContext(), convertEnum(*node.direction)));
     SET_OP_ATTR(HasDefaultValue,
                 builder.getBoolAttr(node.defaultValueSyntax != nullptr));
@@ -3072,15 +3072,15 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     if (!isTask)
       results.push_back(typeConverter.convert(node.getReturnType()));
     auto signature = FunctionType::get(builder.getContext(), inputs, results);
-    SET_OP_ATTR(SemanticType, TypeAttr::get(slangir::SubroutineType::get(
+    SET_OP_ATTR(SemanticType, TypeAttr::get(ir::SubroutineType::get(
                                   builder.getContext(), signature, isTask)));
   }
 
   if constexpr (std::same_as<T, slang::ast::ClassType>) {
     addClassTypeAttributes(node, attrs, operationName);
   } else if constexpr (std::same_as<T, slang::ast::NetType>) {
-    SET_OP_ATTR(NetKind, slangir::NetKindAttr::get(builder.getContext(),
-                                                   convertEnum(node.netKind)));
+    SET_OP_ATTR(NetKind, ir::SVNetKindAttr::get(builder.getContext(),
+                                                convertEnum(node.netKind)));
     SET_OP_ATTR(DataType,
                 TypeAttr::get(typeConverter.convert(node.getDataType())));
     SET_OP_ATTR(IsBuiltin, builder.getBoolAttr(node.isBuiltIn()));
@@ -3111,11 +3111,11 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     }
     SET_OP_ATTR(HasExplicitType, builder.getBoolAttr(hasExplicitType));
     SET_OP_ATTR(OptionCount, builder.getI64IntegerAttr(node.options.size()));
-    SmallVector<Attribute> roles{slangir::CoverageExpressionRoleAttr::get(
-        builder.getContext(), slangir::CoverageExpressionRole::Sample)};
+    SmallVector<Attribute> roles{ir::SVCoverageExpressionRoleAttr::get(
+        builder.getContext(), ir::SVCoverageExpressionRole::Sample)};
     if (node.getIffExpr())
-      roles.push_back(slangir::CoverageExpressionRoleAttr::get(
-          builder.getContext(), slangir::CoverageExpressionRole::Iff));
+      roles.push_back(ir::SVCoverageExpressionRoleAttr::get(
+          builder.getContext(), ir::SVCoverageExpressionRole::Iff));
     SET_OP_ATTR(ExpressionRoles, builder.getArrayAttr(roles));
   } else if constexpr (std::same_as<T, slang::ast::CoverCrossSymbol>) {
     SET_OP_ATTR(TargetCount, builder.getI64IntegerAttr(node.targets.size()));
@@ -3129,8 +3129,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(OptionCount, builder.getI64IntegerAttr(node.options.size()));
     SmallVector<Attribute> roles;
     if (node.getIffExpr())
-      roles.push_back(slangir::CoverageExpressionRoleAttr::get(
-          builder.getContext(), slangir::CoverageExpressionRole::Iff));
+      roles.push_back(ir::SVCoverageExpressionRoleAttr::get(
+          builder.getContext(), ir::SVCoverageExpressionRole::Iff));
     SET_OP_ATTR(ExpressionRoles, builder.getArrayAttr(roles));
   } else if constexpr (std::same_as<T, slang::ast::CoverageBinSymbol>) {
     addCoverageBinAttributes(node, attrs, operationName);
@@ -3152,7 +3152,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(DefaultedArguments,
                 builder.getDenseI64ArrayAttr(defaultedArguments));
   } else if constexpr (std::same_as<T, slang::ast::ConditionalStatement>) {
-    SET_OP_ATTR(CheckKind, slangir::UniquePriorityCheckAttr::get(
+    SET_OP_ATTR(CheckKind, ir::SVUniquePriorityCheckAttr::get(
                                builder.getContext(), convertEnum(node.check)));
     SET_OP_ATTR(ConditionCount,
                 builder.getI64IntegerAttr(node.conditions.size()));
@@ -3180,9 +3180,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(StepCount, builder.getI64IntegerAttr(node.steps.size()));
   } else if constexpr (std::same_as<T, slang::ast::CaseStatement>) {
     SET_OP_ATTR(ConditionKind,
-                slangir::CaseConditionAttr::get(builder.getContext(),
-                                                convertEnum(node.condition)));
-    SET_OP_ATTR(CheckKind, slangir::UniquePriorityCheckAttr::get(
+                ir::SVCaseConditionAttr::get(builder.getContext(),
+                                             convertEnum(node.condition)));
+    SET_OP_ATTR(CheckKind, ir::SVUniquePriorityCheckAttr::get(
                                builder.getContext(), convertEnum(node.check)));
     SET_OP_ATTR(ItemCount, builder.getI64IntegerAttr(node.items.size()));
     SmallVector<int64_t> itemLabelCounts;
@@ -3200,9 +3200,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                                        item.expressions.end());
   } else if constexpr (std::same_as<T, slang::ast::PatternCaseStatement>) {
     SET_OP_ATTR(ConditionKind,
-                slangir::CaseConditionAttr::get(builder.getContext(),
-                                                convertEnum(node.condition)));
-    SET_OP_ATTR(CheckKind, slangir::UniquePriorityCheckAttr::get(
+                ir::SVCaseConditionAttr::get(builder.getContext(),
+                                             convertEnum(node.condition)));
+    SET_OP_ATTR(CheckKind, ir::SVUniquePriorityCheckAttr::get(
                                builder.getContext(), convertEnum(node.check)));
     SET_OP_ATTR(ItemCount, builder.getI64IntegerAttr(node.items.size()));
     SmallVector<int64_t> filterFlags;
@@ -3282,9 +3282,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       twoStatePatternOperands.insert(node.rangeList().begin(),
                                      node.rangeList().end());
   } else if constexpr (std::same_as<T, slang::ast::ValueRangeExpression>) {
-    SET_OP_ATTR(RangeKind, slangir::ValueRangeKindAttr::get(
+    SET_OP_ATTR(RangeKind, ir::SVValueRangeKindAttr::get(
                                builder.getContext(),
-                               static_cast<slangir::ValueRangeKind>(
+                               static_cast<ir::SVValueRangeKind>(
                                    static_cast<int>(node.rangeKind))));
   } else if constexpr (std::same_as<T, slang::ast::DistExpression>) {
     SmallVector<int64_t> hasWeight;
@@ -3317,8 +3317,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   } else if constexpr (std::same_as<T,
                                     slang::ast::ImmediateAssertionStatement>) {
     SET_OP_ATTR(AssertionKind,
-                slangir::AssertionKindAttr::get(
-                    builder.getContext(), convertEnum(node.assertionKind)));
+                ir::SVAssertionKindAttr::get(builder.getContext(),
+                                             convertEnum(node.assertionKind)));
     SET_OP_ATTR(IsDeferred, builder.getBoolAttr(node.isDeferred));
     SET_OP_ATTR(IsFinal, builder.getBoolAttr(node.isFinal));
     SET_OP_ATTR(HasPassAction, builder.getBoolAttr(node.ifTrue != nullptr));
@@ -3332,8 +3332,8 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     bool isProcedural = proceduralAssertions.contains(&node);
     bool hasContextualClock = contextualAssertionClocks.contains(&node);
     SET_OP_ATTR(AssertionKind,
-                slangir::AssertionKindAttr::get(
-                    builder.getContext(), convertEnum(node.assertionKind)));
+                ir::SVAssertionKindAttr::get(builder.getContext(),
+                                             convertEnum(node.assertionKind)));
     SET_OP_ATTR(HasPassAction, builder.getBoolAttr(node.ifTrue != nullptr));
     SET_OP_ATTR(HasFailAction, builder.getBoolAttr(node.ifFalse != nullptr));
     if (isProcedural)
@@ -3405,18 +3405,18 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
         addStaticClockingEventDescriptor(
             attrs, clocking->as<slang::ast::ClockingBlockSymbol>());
   } else if constexpr (std::same_as<T, slang::ast::SignalEventControl>) {
-    SET_OP_ATTR(EdgeKind, slangir::EdgeKindAttr::get(builder.getContext(),
-                                                     convertEnum(node.edge)));
+    SET_OP_ATTR(EdgeKind, ir::EdgeKindAttr::get(builder.getContext(),
+                                                convertEnum(node.edge)));
     SET_OP_ATTR(HasIff, builder.getBoolAttr(node.iffCondition != nullptr));
   } else if constexpr (std::same_as<T, slang::ast::EventListControl>) {
     SET_OP_ATTR(EventCount, builder.getI64IntegerAttr(node.events.size()));
   } else if constexpr (std::same_as<T, slang::ast::BlockEventListControl>) {
     SmallVector<Attribute> eventKinds;
     for (const auto &event : node.events)
-      eventKinds.push_back(slangir::CoverageBlockEventKindAttr::get(
+      eventKinds.push_back(ir::SVCoverageBlockEventKindAttr::get(
           builder.getContext(), event.isBegin
-                                    ? slangir::CoverageBlockEventKind::Begin
-                                    : slangir::CoverageBlockEventKind::End));
+                                    ? ir::SVCoverageBlockEventKind::Begin
+                                    : ir::SVCoverageBlockEventKind::End));
     SET_OP_ATTR(EventKinds, builder.getArrayAttr(eventKinds));
   }
 
@@ -3440,17 +3440,16 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     SET_OP_ATTR(IntersectCount,
                 builder.getI64IntegerAttr(node.intersects.size()));
   } else if constexpr (std::same_as<T, slang::ast::UnaryBinsSelectExpr>) {
-    SET_OP_ATTR(OperatorKind,
-                slangir::CoverageSelectUnaryOperatorAttr::get(
-                    builder.getContext(),
-                    slangir::CoverageSelectUnaryOperator::Negation));
+    SET_OP_ATTR(OperatorKind, ir::SVCoverageSelectUnaryOperatorAttr::get(
+                                  builder.getContext(),
+                                  ir::SVCoverageSelectUnaryOperator::Negation));
   } else if constexpr (std::same_as<T, slang::ast::BinaryBinsSelectExpr>) {
     SET_OP_ATTR(OperatorKind,
-                slangir::CoverageSelectBinaryOperatorAttr::get(
+                ir::SVCoverageSelectBinaryOperatorAttr::get(
                     builder.getContext(),
                     node.op == slang::ast::BinaryBinsSelectExpr::And
-                        ? slangir::CoverageSelectBinaryOperator::And
-                        : slangir::CoverageSelectBinaryOperator::Or));
+                        ? ir::SVCoverageSelectBinaryOperator::And
+                        : ir::SVCoverageSelectBinaryOperator::Or));
   } else if constexpr (std::same_as<T, slang::ast::SetExprBinsSelectExpr> ||
                        std::same_as<T, slang::ast::BinSelectWithFilterExpr>) {
     SET_OP_ATTR(HasMatches, builder.getBoolAttr(node.matchesExpr != nullptr));
@@ -3544,7 +3543,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                           ? lexicalAssertionTiming->ranges.lookup(&node)
                           : ArrayAttr{});
   } else if constexpr (std::same_as<T, slang::ast::UnaryAssertionExpr>) {
-    SET_OP_ATTR(OperatorKind, slangir::AssertionUnaryOperatorAttr::get(
+    SET_OP_ATTR(OperatorKind, ir::SVAssertionUnaryOperatorAttr::get(
                                   builder.getContext(), convertEnum(node.op)));
     SET_OP_ATTR(HasRange, builder.getBoolAttr(node.range.has_value()));
     auto lexicalBounds = lexicalAssertionTiming
@@ -3586,7 +3585,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
         sawInvalidNode = true;
       }
     }
-    SET_OP_ATTR(OperatorKind, slangir::AssertionBinaryOperatorAttr::get(
+    SET_OP_ATTR(OperatorKind, ir::SVAssertionBinaryOperatorAttr::get(
                                   builder.getContext(), convertEnum(node.op)));
     if (std::optional<TypeAttr> range = sourceRangeAttr(node.opRange))
       SET_OP_ATTR(OperatorRange, *range);
@@ -3595,15 +3594,15 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
                 builder.getI64IntegerAttr(node.matchItems.size()));
   } else if constexpr (std::same_as<T, slang::ast::StrongWeakAssertionExpr>) {
     auto strength = node.strength == slang::ast::StrongWeakAssertionExpr::Strong
-                        ? slangir::AssertionStrength::Strong
-                        : slangir::AssertionStrength::Weak;
-    SET_OP_ATTR(Strength, slangir::AssertionStrengthAttr::get(
-                              builder.getContext(), strength));
+                        ? ir::SVAssertionStrength::Strong
+                        : ir::SVAssertionStrength::Weak;
+    SET_OP_ATTR(Strength, ir::SVAssertionStrengthAttr::get(builder.getContext(),
+                                                           strength));
   } else if constexpr (std::same_as<T, slang::ast::AbortAssertionExpr>) {
     auto action = node.action == slang::ast::AbortAssertionExpr::Accept
-                      ? slangir::AssertionAbortAction::Accept
-                      : slangir::AssertionAbortAction::Reject;
-    SET_OP_ATTR(Action, slangir::AssertionAbortActionAttr::get(
+                      ? ir::SVAssertionAbortAction::Accept
+                      : ir::SVAssertionAbortAction::Reject;
+    SET_OP_ATTR(Action, ir::SVAssertionAbortActionAttr::get(
                             builder.getContext(), action));
     SET_OP_ATTR(IsSynchronous, builder.getBoolAttr(node.isSync));
   } else if constexpr (std::same_as<T, slang::ast::ConditionalAssertionExpr>) {
@@ -3628,9 +3627,8 @@ SlangASTImporter::getCurrentCoverCross() const {
 
 void SlangASTImporter::importCoverageOption(
     const slang::ast::CoverageOptionSetter &setter,
-    const slang::ast::Symbol &owner,
-    slangir::CoverageOptionOwnerKind ownerKind) {
-  std::optional<slangir::CoverageOptionKind> optionKind =
+    const slang::ast::Symbol &owner, ir::SVCoverageOptionOwnerKind ownerKind) {
+  std::optional<ir::SVCoverageOptionKind> optionKind =
       convertCoverageOptionName(setter.getName());
   const auto *assignment =
       setter.getExpression().as_if<slang::ast::AssignmentExpression>();
@@ -3643,37 +3641,37 @@ void SlangASTImporter::importCoverageOption(
   }
 
   NamedAttrList attrs;
-  OperationName operationName(slangir::CoverageOptionOp::getOperationName(),
+  OperationName operationName(ir::SVCoverageOptionOp::getOperationName(),
                               builder.getContext());
-  attrs.set(slangir::CoverageOptionOp::getNodeIdAttrName(operationName),
+  attrs.set(ir::SVCoverageOptionOp::getNodeIdAttrName(operationName),
             builder.getI64IntegerAttr(nextNodeId++));
   slang::SourceRange range = getSourceRange(*assignment);
   if (std::optional<TypeAttr> expanded = sourceRangeAttr(range))
-    attrs.set(slangir::CoverageOptionOp::getSourceRangeAttrName(operationName),
+    attrs.set(ir::SVCoverageOptionOp::getSourceRangeAttrName(operationName),
               *expanded);
   if (std::optional<TypeAttr> original =
           sourceRangeAttr(range, /*useOriginalLocations=*/true))
-    attrs.set(slangir::CoverageOptionOp::getOriginalSourceRangeAttrName(
-                  operationName),
-              *original);
+    attrs.set(
+        ir::SVCoverageOptionOp::getOriginalSourceRangeAttrName(operationName),
+        *original);
   if (ArrayAttr macroStack = macroExpansionStack(range.start());
       !macroStack.empty())
-    attrs.set(slangir::CoverageOptionOp::getMacroExpansionStackAttrName(
-                  operationName),
-              macroStack);
-  attrs.set(slangir::CoverageOptionOp::getOwnerKindAttrName(operationName),
-            slangir::CoverageOptionOwnerKindAttr::get(builder.getContext(),
-                                                      ownerKind));
-  attrs.set(slangir::CoverageOptionOp::getScopeKindAttrName(operationName),
-            slangir::CoverageOptionScopeKindAttr::get(
-                builder.getContext(),
-                setter.isTypeOption()
-                    ? slangir::CoverageOptionScopeKind::Type
-                    : slangir::CoverageOptionScopeKind::Instance));
+    attrs.set(
+        ir::SVCoverageOptionOp::getMacroExpansionStackAttrName(operationName),
+        macroStack);
   attrs.set(
-      slangir::CoverageOptionOp::getOptionKindAttrName(operationName),
-      slangir::CoverageOptionKindAttr::get(builder.getContext(), *optionKind));
-  attrs.set(slangir::CoverageOptionOp::getOwnerSymbolAttrName(operationName),
+      ir::SVCoverageOptionOp::getOwnerKindAttrName(operationName),
+      ir::SVCoverageOptionOwnerKindAttr::get(builder.getContext(), ownerKind));
+  attrs.set(
+      ir::SVCoverageOptionOp::getScopeKindAttrName(operationName),
+      ir::SVCoverageOptionScopeKindAttr::get(
+          builder.getContext(), setter.isTypeOption()
+                                    ? ir::SVCoverageOptionScopeKind::Type
+                                    : ir::SVCoverageOptionScopeKind::Instance));
+  attrs.set(
+      ir::SVCoverageOptionOp::getOptionKindAttrName(operationName),
+      ir::SVCoverageOptionKindAttr::get(builder.getContext(), *optionKind));
+  attrs.set(ir::SVCoverageOptionOp::getOwnerSymbolAttrName(operationName),
             getSemanticSymbolReference(owner));
 
   // Type option definitions are constant expressions (19.7.1). Retain the
@@ -3687,13 +3685,13 @@ void SlangASTImporter::importCoverageOption(
                                           ? formatReal(constant->real())
                                           : formatConstant(*constant)));
 
-  auto operation = slangir::CoverageOptionOp::create(
+  auto operation = ir::SVCoverageOptionOp::create(
       builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   operation.getBody().emplaceBlock();
   pendingReferences.push_back(
       {operation, &owner,
-       slangir::CoverageOptionOp::getOwnerSymbolAttrName(operationName)});
+       ir::SVCoverageOptionOp::getOwnerSymbolAttrName(operationName)});
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(&operation.getBody().front());
   assignment->right().visit(*this);
@@ -3794,17 +3792,17 @@ void SlangASTImporter::appendVPIAttributes(
           syntax ? syntax->as_if<slang::syntax::AttributeSpecSyntax>()
                  : nullptr;
       bool defaultValue = spec && !spec->value;
-      type = slangir::IntegralType::get(
+      type = ir::IntegralType::get(
           builder.getContext(), integer.getBitWidth(), integer.isSigned(),
           integer.hasUnknown(), integer.getBitWidth() - 1, 0,
-          defaultValue ? slangir::IntegralFlavor::Bit
-                       : slangir::IntegralFlavor::Generic);
+          defaultValue ? ir::SVIntegralFlavor::Bit
+                       : ir::SVIntegralFlavor::Generic);
     } else if (value.isReal())
-      type = slangir::RealType::get(builder.getContext());
+      type = ir::RealType::get(builder.getContext());
     else if (value.isShortReal())
-      type = slangir::ShortRealType::get(builder.getContext());
+      type = ir::ShortRealType::get(builder.getContext());
     else if (value.isString())
-      type = slangir::StringType::get(builder.getContext());
+      type = ir::StringType::get(builder.getContext());
     if (!type)
       continue;
     NamedAttrList fields;
@@ -3835,7 +3833,7 @@ void SlangASTImporter::importNode(const Node &node,
     // exact type identity and value instead of an empty wrapper.
     if (const auto *value =
             node.wrapped.template as_if<slang::ast::EnumValueSymbol>()) {
-      importNode<slangir::EnumValueSymbolOp>(*value);
+      importNode<ir::SVEnumValueSymbolOp>(*value);
       return;
     }
   }
@@ -4065,10 +4063,9 @@ void SlangASTImporter::importNode(const Node &node,
   Block &body = operation.getBody().emplaceBlock();
 
   if constexpr (std::derived_from<Node, slang::ast::TimingControl>) {
-    if (isa_and_nonnull<slangir::ClockingBlockSymbolOp>(
-            operation->getParentOp()))
+    if (isa_and_nonnull<ir::SVClockingBlockSymbolOp>(operation->getParentOp()))
       externalAssertionEvents[&node].block = operation;
-    else if (isa_and_nonnull<slangir::ProceduralCheckerStatementOp>(
+    else if (isa_and_nonnull<ir::SVProceduralCheckerStatementOp>(
                  operation->getParentOp()) ||
              (!activeAssertionClock && checkerProcedureClocks.contains(&node)))
       externalAssertionEvents[&node].context = operation;
@@ -4134,7 +4131,7 @@ void SlangASTImporter::importNode(const Node &node,
     const slang::ast::Symbol &owner = node.getParentScope()->asSymbol();
     for (const slang::ast::CoverageOptionSetter &option : node.options)
       importCoverageOption(option, owner,
-                           slangir::CoverageOptionOwnerKind::Covergroup);
+                           ir::SVCoverageOptionOwnerKind::Covergroup);
     for (const slang::ast::Symbol &member : node.members())
       member.visit(*this);
   } else if constexpr (std::same_as<T, slang::ast::CovergroupType>) {
@@ -4158,15 +4155,14 @@ void SlangASTImporter::importNode(const Node &node,
       iff->visit(*this);
     for (const slang::ast::CoverageOptionSetter &option : node.options)
       importCoverageOption(option, node,
-                           slangir::CoverageOptionOwnerKind::Coverpoint);
+                           ir::SVCoverageOptionOwnerKind::Coverpoint);
     for (const slang::ast::Symbol &member : node.members())
       member.visit(*this);
   } else if constexpr (std::same_as<T, slang::ast::CoverCrossSymbol>) {
     if (const slang::ast::Expression *iff = node.getIffExpr())
       iff->visit(*this);
     for (const slang::ast::CoverageOptionSetter &option : node.options)
-      importCoverageOption(option, node,
-                           slangir::CoverageOptionOwnerKind::Cross);
+      importCoverageOption(option, node, ir::SVCoverageOptionOwnerKind::Cross);
     for (const slang::ast::Symbol &member : node.members())
       member.visit(*this);
   } else if constexpr (std::same_as<T, slang::ast::DefParamSymbol>) {
@@ -4531,7 +4527,7 @@ void SlangASTImporter::importNode(const Node &node,
               (!type.isValidForSequence() && !type.isBitstreamType()))
             continue;
           assertionLocalSources.try_emplace({&node, declarator}, local);
-          importNode<slangir::LocalAssertionVarSymbolOp>(*local, true);
+          importNode<ir::SVLocalAssertionVarSymbolOp>(*local, true);
         }
       }
       if (collectVPIReflection) {

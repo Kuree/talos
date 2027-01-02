@@ -1,8 +1,8 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos -DEXPLICIT -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
-// RUN: talos -DDEFAULTED -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
-// RUN: talos -DCALL -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL --implicit-check-not=error:
-// RUN: talos -DABORT -emit-slang %s | not talos-opt --convert-slang-to-talos '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos -DEXPLICIT -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos -DDEFAULTED -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: talos -DCALL -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=CALL --implicit-check-not=error:
+// RUN: talos -DABORT -emit-talos %s | not talos-opt --finalize-talos-ast '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BAD
 
 // IEEE 1800-2023 16.5.1: an input variable of a clocking block used in a
 // concurrent assertion is sampled with #1step sampling, and any other sampling

@@ -1,6 +1,6 @@
 // The compiler's actual pipeline, used as the inspector's tab strip.
 //
-// Compiler stage order: source → slang → talos → sim → schedule → LLVM →
+// Compiler stage order: source → talos → sim → schedule → LLVM →
 // run. Running is the terminus, so it is both the last tab and the default
 // one -- the page's job is to run your design; the IR stages are there when
 // you want to look inside. The waveform and coverage views belong after Run
@@ -16,20 +16,12 @@ export const STAGES = [
     blurb: 'Macro-expanded source, before parsing.',
   },
   {
-    id: 'slang',
-    label: 'Slang IR',
-    flag: '-emit-slang',
-    kind: 'text',
-    language: 'mlir',
-    blurb: 'Elaborated semantic AST, one op per slang dispatch kind.',
-  },
-  {
     id: 'talos',
     label: 'Talos IR',
     flag: '-emit-talos',
     kind: 'text',
     language: 'mlir',
-    blurb: 'Typed talos.sv dialect after conversion from slang.',
+    blurb: 'Elaborated semantic AST in the typed talos.sv dialect.',
   },
   {
     id: 'sim',

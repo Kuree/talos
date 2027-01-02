@@ -1,9 +1,9 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/local.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.local | FileCheck %s --check-prefix=LOCAL
-// RUN: talos --upf %t/outside.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.outside | FileCheck %s --check-prefix=OUTSIDE
-// RUN: talos --upf %t/hard.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.hard | FileCheck %s --check-prefix=HARD
-// RUN: talos --upf %t/private.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.private
+// RUN: talos --upf %t/local.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.local | FileCheck %s --check-prefix=LOCAL
+// RUN: talos --upf %t/outside.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.outside | FileCheck %s --check-prefix=OUTSIDE
+// RUN: talos --upf %t/hard.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.hard | FileCheck %s --check-prefix=HARD
+// RUN: talos --upf %t/private.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.private
 // RUN: talos-opt %t.private | FileCheck %s --check-prefix=IR
 // Local-model declarations reach every eligible instance in designs/soft
 // macros, while an outside-model command has context-limited reach. Hard

@@ -1,12 +1,12 @@
-// RUN: talos --vpi=full -emit-slang %s | talos-opt --convert-slang-to-talos \
+// RUN: talos --vpi=full -emit-talos %s | talos-opt --finalize-talos-ast \
 // RUN:   '--lower-talos-to-sim=vpi=full opt-level=0' \
 // RUN:   | FileCheck %s --implicit-check-not=vpi_frame_instrumentation
-// RUN: talos --vpi=full -DREFUSED -emit-slang %s | not talos-opt \
-// RUN:   --convert-slang-to-talos '--lower-talos-to-sim=vpi=full opt-level=0' \
+// RUN: talos --vpi=full -DREFUSED -emit-talos %s | not talos-opt \
+// RUN:   --finalize-talos-ast '--lower-talos-to-sim=vpi=full opt-level=0' \
 // RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=REFUSED
-// RUN: not talos --vpi=full -DVALUE -emit-slang %s -o /dev/null 2>&1 \
+// RUN: not talos --vpi=full -DVALUE -emit-talos %s -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=VALUE
-// RUN: not talos --vpi=off -emit-slang %s -o /dev/null 2>&1 \
+// RUN: not talos --vpi=off -emit-talos %s -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OFF
 
 // IEEE 1800-2023 36.9.1: a VPI startup routine registers a user-defined system

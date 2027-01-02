@@ -1,5 +1,5 @@
 // RUN: talos -emit-sim %s | FileCheck %s --check-prefix=SIM
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s
 
 // A clocking block whose event is an event list is watched by a monitor
 // process that triggers the block's event in the Observed region (IEEE

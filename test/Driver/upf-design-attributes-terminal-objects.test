@@ -1,9 +1,9 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/private.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.private | FileCheck %s --check-prefix=PRIVATE
-// RUN: talos --upf %t/late-state.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.state | FileCheck %s --check-prefix=STATE
-// RUN: talos --upf %t/late-update.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.update | FileCheck %s --check-prefix=UPDATE
-// RUN: talos --upf %t/public.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.public | FileCheck %s --check-prefix=PUBLIC
+// RUN: talos --upf %t/private.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.private | FileCheck %s --check-prefix=PRIVATE
+// RUN: talos --upf %t/late-state.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.state | FileCheck %s --check-prefix=STATE
+// RUN: talos --upf %t/late-update.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.update | FileCheck %s --check-prefix=UPDATE
+// RUN: talos --upf %t/public.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.public | FileCheck %s --check-prefix=PUBLIC
 // References to public topmost UPF objects and supply interface integration
 // remain legal. Private references and child-side refinement do not. Late
 // macro flags must validate the original command authority and roll back.

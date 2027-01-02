@@ -1,4 +1,4 @@
-// RUN: talos --std=1800-2023 -emit-slang %s -o %t.slang.mlir
+// RUN: talos --std=1800-2023 -emit-talos %s -o %t.slang.mlir
 // RUN: talos --std=1800-2023 -emit-talos %s -o %t.talos.mlir
 
 // Acceptance only: retaining original inheritance syntax must not bind an

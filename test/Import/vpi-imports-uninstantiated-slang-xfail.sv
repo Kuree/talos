@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-slang %s -o - | FileCheck %s
+// RUN: %talos --std=1800-2023 --top=top --vpi=read -emit-talos %s -o - | FileCheck %s
 
 // IEEE 1800-2023 37.12 detail 4: vpiImport returns "only objects actually
 // referenced through the import". Slang v12.2 keys explicit import uses by

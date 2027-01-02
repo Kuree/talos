@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/power.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/power.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // RUN: talos-opt %t.mlir --verify-each | FileCheck %s --check-prefix=IR
 // Same-command predefined primary handles are valid supplier references.
 // Resolve identity once, validate after all leaf handles are staged, and keep

@@ -1,24 +1,24 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: %split-file %S/../Driver/upf-declared-selections.test %t/design
-// RUN: talos --upf %t/empty.upf -emit-slang %t/design/design.sv -o %t.mlir
+// RUN: talos --upf %t/empty.upf -emit-talos %t/design/design.sv -o %t.mlir
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s
-// RUN: talos -emit-slang %t/design/design.sv | FileCheck %s --check-prefix=DISABLED --implicit-check-not=declared_selection_types --implicit-check-not=declared_selection_signedness
+// RUN: talos -emit-talos %t/design/design.sv | FileCheck %s --check-prefix=DISABLED --implicit-check-not=declared_selection_types --implicit-check-not=declared_selection_signedness
 // IEEE 1801-2018 5.4 needs nominal selection types after the Slang AST is gone.
 // The storage types of named_words/direct_words are identical, but selection
 // signs and row ranges differ. These builtin attributes must roundtrip.
-// CHECK: slang.symbol.variable @{{.*}}named_words <{declared_selection_signedness = array<i1: false, true, false>
-// CHECK-SAME: >>, !slang.packed_array<7 : 4 x !slang.integral<1, true, true
-// CHECK: slang.symbol.variable @{{.*}}direct_words <{declared_selection_signedness = array<i1: true, false, false>
-// CHECK-SAME: >>, !slang.packed_array<3 : 0 x !slang.integral<1, false, true
-// CHECK: slang.symbol.variable @{{.*}}aliased_words <{declared_selection_signedness = array<i1: true, false, false>
-// CHECK-SAME: >>, !slang.packed_array<3 : 0 x !slang.integral<1, false, true
-// CHECK: slang.symbol.variable @{{.*}}one <{declared_selection_signedness = array<i1: true, false, false>
-// CHECK-SAME: >>, !slang.packed_array<0 : 0 x !slang.integral<1, false, true
-// CHECK: slang.symbol.variable @{{.*}}states <{declared_selection_signedness = array<i1: false, true, false>
-// CHECK-SAME: >>, !slang.enum<"top.state_t"
-// CHECK: slang.symbol.variable @{{.*}}ranged <{declared_selection_signedness = array<i1: false, false>
-// DISABLED: slang.symbol.variable
+// CHECK: talos.sv.symbol.variable @{{.*}}named_words <{declared_selection_signedness = array<i1: false, true, false>
+// CHECK-SAME: >>, !talos.ranged_packed_array<7 : 4 x !talos.integral<1, true, true
+// CHECK: talos.sv.symbol.variable @{{.*}}direct_words <{declared_selection_signedness = array<i1: true, false, false>
+// CHECK-SAME: >>, !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true
+// CHECK: talos.sv.symbol.variable @{{.*}}aliased_words <{declared_selection_signedness = array<i1: true, false, false>
+// CHECK-SAME: >>, !talos.ranged_packed_array<3 : 0 x !talos.integral<1, false, true
+// CHECK: talos.sv.symbol.variable @{{.*}}one <{declared_selection_signedness = array<i1: true, false, false>
+// CHECK-SAME: >>, !talos.ranged_packed_array<0 : 0 x !talos.integral<1, false, true
+// CHECK: talos.sv.symbol.variable @{{.*}}states <{declared_selection_signedness = array<i1: false, true, false>
+// CHECK-SAME: >>, !talos.enum<"top.state_t"
+// CHECK: talos.sv.symbol.variable @{{.*}}ranged <{declared_selection_signedness = array<i1: false, false>
+// DISABLED: talos.sv.symbol.variable
 
 //--- empty.upf
 # Enabling UPF preserves the declared type projections required by clause 5.4.

@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: talos --upf-allow-hdl-expressions --upf-assume-powered-inputs -emit-slang %t/design.sv | FileCheck %s --check-prefix=IMPORT --implicit-check-not=declared_selection_types --implicit-check-not=declared_selection_signedness --implicit-check-not=talos-UPF
+// RUN: talos --upf-allow-hdl-expressions --upf-assume-powered-inputs -emit-talos %t/design.sv | FileCheck %s --check-prefix=IMPORT --implicit-check-not=declared_selection_types --implicit-check-not=declared_selection_signedness --implicit-check-not=talos-UPF
 // RUN: talos -O3 --vpi=off -emit-sim --mlir-verify-each %t/design.sv -o %t.mlir
 // RUN: talos-opt %t.mlir --test-talos-native-aot-analysis -o %t.checked.mlir 2>&1 | FileCheck %s --check-prefix=AOT
 // RUN: FileCheck %s --check-prefix=SIM --implicit-check-not=snapshot --implicit-check-not=__upf --implicit-check-not=simulation.power --implicit-check-not=simulation.supply --implicit-check-not=simulation.scheduler.cohort < %t.mlir
@@ -8,7 +8,7 @@
 // RUN: talos -O3 --vpi=off --native-scheduler=eval %t/design.sv -o %t.exe && %t.exe --execution-tier=native | FileCheck %s --check-prefix=EXEC
 // UPF is opt-in. Ordinary compilation retains native AOT admission and adds
 // no power state, monitor, guards, supply operations, or cohort queries.
-// IMPORT: slang.symbol.variable
+// IMPORT: talos.sv.symbol.variable
 // AOT: native-aot eligible=true fully=true
 // SIM: simulation.design
 // LLVM: define {{.*}}@__talos_eval_dispatch_v1

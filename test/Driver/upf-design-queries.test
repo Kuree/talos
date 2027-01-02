@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/design.upf -emit-slang %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos %t/design.sv -o %t.mlir | FileCheck %s
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
 // IEEE 1801-2018 5.3, 6.31 and 8.3.2: declared object identity,
 // execution-time visibility, glob alternatives, model/direction queries and

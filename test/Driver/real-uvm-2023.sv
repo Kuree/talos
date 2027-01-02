@@ -1,7 +1,7 @@
 // REQUIRES: real-uvm
-// RUN: talos -emit-slang --std=1800-2023 --single-unit -I%uvm \
+// RUN: talos -emit-talos --std=1800-2023 --single-unit -I%uvm \
 // RUN:   %uvm/uvm_pkg.sv %s > %t.slang.mlir
-// RUN: talos-opt --convert-slang-to-talos %t.slang.mlir \
+// RUN: talos-opt --finalize-talos-ast %t.slang.mlir \
 // RUN:   | FileCheck %s
 
 // Keep one full, unmodified UVM package elaboration for this language mode.

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 stop-after=lowering' '--test-talos-set-module-attributes=attrs="{schedule.native_scheduler = 1 : i32}"' -o %t.sim.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3 stop-after=lowering' '--test-talos-set-module-attributes=attrs="{schedule.native_scheduler = 1 : i32}"' -o %t.sim.mlir
 // RUN: talos-opt %t.sim.mlir --pass-pipeline='builtin.module(simulation.design(talos-sim-plan-native-partitions),convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir
 // RUN: FileCheck %s --implicit-check-not=gc_designate --implicit-check-not=gc_collect_pending --implicit-check-not=schedule.gc.collect < %t.mlir
 

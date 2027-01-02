@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/body.sv -o %t.body
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/body.sv -o %t.body
 // RUN: talos-opt %t.body | FileCheck %s
-// RUN: not talos --upf %t/design.upf -emit-slang %t/conflict.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: not talos --upf %t/design.upf -emit-talos %t/conflict.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=CONFLICT
 // Symbol and outer statement attributes bind the same logical whole process.
 // Import semantic values from Slang; do not recover them from source text.
 // CHECK: upf.design_attributes <path = "top.P", kind = process>

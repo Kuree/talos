@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
-// RUN: cd %t && not talos --timing=typ -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=PERCENT
-// RUN: cd %t && not talos -DBAD_GROUP -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=GROUP
-// RUN: cd %t && not talos -DBAD_EDGE -emit-slang input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=EDGE
+// RUN: cd %t && not talos --timing=typ -emit-talos input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=PERCENT
+// RUN: cd %t && not talos -DBAD_GROUP -emit-talos input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=GROUP
+// RUN: cd %t && not talos -DBAD_EDGE -emit-talos input.sv -o /dev/null 2>&1 | FileCheck %s --check-prefix=EDGE
 
 // PERCENT: error: an SDF pulse percentage must be 0 to 100
 // GROUP: error: an SDF path delay takes one or two pulse limits

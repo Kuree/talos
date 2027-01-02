@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=1' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=1' | FileCheck %s
 
 // IEEE 1800-2023 4.6(b), 14.16.2: of two synchronous drives of one clocking
 // output maturing in the same Re-NBA region, the last one executed is the

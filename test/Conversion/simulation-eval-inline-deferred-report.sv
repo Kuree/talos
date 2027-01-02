@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --implicit-check-not=__talos_path_known --implicit-check-not=__talos_checkpoint_path
-// RUN: talos -emit-slang -DPROBE %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=PROBE
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --implicit-check-not=__talos_path_known --implicit-check-not=__talos_checkpoint_path
+// RUN: talos -emit-talos -DPROBE %s | talos-opt --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=PROBE
 
 // IEEE 1800-2023 12.5.3.1 and 12.4.2.1: a unique-case violation is detected
 // when the statement executes, but its report waits on the process's queue

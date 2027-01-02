@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s
+// RUN: talos -emit-talos %s | FileCheck %s
 
 // Source-front-end acceptance only. Controlled-pass execution and lowering
 // are covered from hand-authored simulation MLIR.
@@ -16,20 +16,20 @@ module tranif_source_semantics(
   rtranif0 #(5, 7) delayed_two(left[1], right[1], control);
 endmodule
 
-// CHECK: slang.symbol.primitive_instance
+// CHECK: talos.sv.symbol.primitive_instance
 // CHECK-SAME: primitive_name = "tranif0"
-// CHECK: slang.symbol.primitive_instance
+// CHECK: talos.sv.symbol.primitive_instance
 // CHECK-SAME: primitive_name = "tranif1"
-// CHECK: slang.symbol.primitive_instance
+// CHECK: talos.sv.symbol.primitive_instance
 // CHECK-SAME: primitive_name = "rtranif0"
-// CHECK: slang.symbol.primitive_instance
+// CHECK: talos.sv.symbol.primitive_instance
 // CHECK-SAME: primitive_name = "rtranif1"
-// CHECK: slang.symbol.instance_array
+// CHECK: talos.sv.symbol.instance_array
 // CHECK-SAME: name = "vector_controls"
-// CHECK: slang.symbol.primitive_instance
+// CHECK: talos.sv.symbol.primitive_instance
 // CHECK-SAME: primitive_name = "tranif1"
-// CHECK: slang.expression.element_select
-// CHECK: slang.symbol.primitive_instance @{{[^ ]+}} <{delay_fs = array<i64: 3000000>
+// CHECK: talos.sv.expression.element_select
+// CHECK: talos.sv.symbol.primitive_instance @{{[^ ]+}} <{delay_fs = array<i64: 3000000>
 // CHECK-SAME: primitive_name = "tranif1"
-// CHECK: slang.symbol.primitive_instance @{{[^ ]+}} <{delay_fs = array<i64: 5000000, 7000000>
+// CHECK: talos.sv.symbol.primitive_instance @{{[^ ]+}} <{delay_fs = array<i64: 5000000, 7000000>
 // CHECK-SAME: primitive_name = "rtranif0"

@@ -70,7 +70,7 @@ void SlangASTImporter::importSourceNestedClass(
   attrs.set("is_interface", builder.getBoolAttr(source->isInterface));
   attrs.set("is_final", builder.getBoolAttr(source->isFinal));
   attrs.set("is_parameterized", builder.getBoolAttr(parameterized));
-  auto declaration = slangir::SourceClassDefinitionSymbolOp::create(
+  auto declaration = ir::SVSourceClassDefinitionSymbolOp::create(
       builder, sourceLocation(member.location), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   auto &body = declaration.getBody().emplaceBlock();
@@ -104,26 +104,26 @@ void SlangASTImporter::importSourceClassDataMember(
         property.flags.has(slang::ast::VariableFlags::CompilerGenerated))
       return;
     attrs.set("lifetime",
-              slangir::VariableLifetimeAttr::get(
-                  builder.getContext(), convertEnum(property.lifetime)));
+              ir::SVVariableLifetimeAttr::get(builder.getContext(),
+                                              convertEnum(property.lifetime)));
     attrs.set("member_visibility",
-              slangir::VisibilityAttr::get(builder.getContext(),
-                                           convertEnum(property.visibility)));
+              ir::SVVisibilityAttr::get(builder.getContext(),
+                                        convertEnum(property.visibility)));
     attrs.set("rand_mode",
-              slangir::RandModeAttr::get(builder.getContext(),
-                                         convertEnum(property.randMode)));
+              ir::SVRandModeAttr::get(builder.getContext(),
+                                      convertEnum(property.randMode)));
     if (property.flags.has(slang::ast::VariableFlags::Const))
       attrs.set("is_const", builder.getUnitAttr());
-    operation = slangir::SourceClassPropertySymbolOp::create(
+    operation = ir::SVSourceClassPropertySymbolOp::create(
         builder, sourceLocation(member.location), TypeRange{}, ValueRange{},
         attrs.getAttrs());
     declared = property.getDeclaredType();
   } else {
     const auto &alias = member.as<slang::ast::TypeAliasType>();
     attrs.set("member_visibility",
-              slangir::VisibilityAttr::get(builder.getContext(),
-                                           convertEnum(alias.visibility)));
-    operation = slangir::SourceClassTypeAliasSymbolOp::create(
+              ir::SVVisibilityAttr::get(builder.getContext(),
+                                        convertEnum(alias.visibility)));
+    operation = ir::SVSourceClassTypeAliasSymbolOp::create(
         builder, sourceLocation(member.location), TypeRange{}, ValueRange{},
         attrs.getAttrs());
     declared = &alias.targetType;
@@ -345,7 +345,7 @@ void SlangASTImporter::importSourceClassExtends(
       attrs.set("constructor_arguments",
                 builder.getStringAttr(arguments.syntax));
   }
-  auto operation = slangir::SourceClassExtendsOp::create(
+  auto operation = ir::SVSourceClassExtendsOp::create(
       builder, sourceLocation(clause.sourceRange().start()), TypeRange{},
       ValueRange{}, attrs.getAttrs());
   operation.getBody().emplaceBlock();
@@ -431,7 +431,7 @@ void SlangASTImporter::importSourceClassExtends(
     if (expression && !typeReference && !concreteType && !valueExpression)
       actualAttrs.set("unavailable_rhs",
                       builder.getStringAttr(expression->toString()));
-    auto connection = slangir::SourceClassParameterActualOp::create(
+    auto connection = ir::SVSourceClassParameterActualOp::create(
         builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
         actualAttrs.getAttrs());
     connection.getBody().emplaceBlock();
@@ -443,12 +443,12 @@ void SlangASTImporter::importSourceClassExtends(
       Operation *node;
       if (typeReference) {
         expressionAttrs.set("parameter", typeReference);
-        node = slangir::SourceTypeReferenceDefaultOp::create(
+        node = ir::SVSourceTypeReferenceDefaultOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             expressionAttrs.getAttrs());
       } else {
         expressionAttrs.set("semantic_type", TypeAttr::get(concreteType));
-        node = slangir::SourceTypeDefaultOp::create(
+        node = ir::SVSourceTypeDefaultOp::create(
             builder, sourceLocation(range.start()), TypeRange{}, ValueRange{},
             expressionAttrs.getAttrs());
       }
@@ -493,7 +493,7 @@ void SlangASTImporter::importSourceClassConstraint(
     attrs.set("is_pure", builder.getUnitAttr());
   if (prototype)
     attrs.set("is_prototype", builder.getUnitAttr());
-  auto declaration = slangir::SourceClassConstraintSymbolOp::create(
+  auto declaration = ir::SVSourceClassConstraintSymbolOp::create(
       builder, sourceLocation(constraint.location), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   declaration.getBody().emplaceBlock();
@@ -516,11 +516,11 @@ void SlangASTImporter::importSourceClassMethod(
   attrs.set("name", builder.getStringAttr(method.name));
   setHierarchicalName(attrs, sourceClassMemberPath(definition, method.name));
   attrs.set("subroutine_kind",
-            slangir::SubroutineKindAttr::get(
-                builder.getContext(), convertEnum(method.subroutineKind)));
+            ir::SVSubroutineKindAttr::get(builder.getContext(),
+                                          convertEnum(method.subroutineKind)));
   attrs.set("member_visibility",
-            slangir::VisibilityAttr::get(builder.getContext(),
-                                         convertEnum(method.visibility)));
+            ir::SVVisibilityAttr::get(builder.getContext(),
+                                      convertEnum(method.visibility)));
   auto lifetime = slang::ast::VariableLifetime::Automatic;
   if constexpr (std::same_as<Method, slang::ast::SubroutineSymbol>) {
     lifetime = method.defaultLifetime;
@@ -535,8 +535,8 @@ void SlangASTImporter::importSourceClassMethod(
       attrs.set("is_extern", builder.getUnitAttr());
   }
   attrs.set("default_lifetime",
-            slangir::VariableLifetimeAttr::get(builder.getContext(),
-                                               convertEnum(lifetime)));
+            ir::SVVariableLifetimeAttr::get(builder.getContext(),
+                                            convertEnum(lifetime)));
   if (method.flags.has(MF::Static))
     attrs.set("is_static", builder.getUnitAttr());
   if (method.flags.has(MF::Virtual))
@@ -560,7 +560,7 @@ void SlangASTImporter::importSourceClassMethod(
         (syntax && !syntax->extendsClause && !syntax->implementsClause))
       attrs.set("source_virtuality", builder.getBoolAttr(false));
   }
-  auto declaration = slangir::SourceClassMethodSymbolOp::create(
+  auto declaration = ir::SVSourceClassMethodSymbolOp::create(
       builder, sourceLocation(method.location), TypeRange{}, ValueRange{},
       attrs.getAttrs());
   declaration.getBody().emplaceBlock();
@@ -640,11 +640,11 @@ void SlangASTImporter::importSourceClassMembers(
       attrs.set("is_local_param", builder.getUnitAttr());
     Operation *declaration;
     if (member.kind == slang::ast::SymbolKind::TypeParameter)
-      declaration = slangir::SourceTypeParameterSymbolOp::create(
+      declaration = ir::SVSourceTypeParameterSymbolOp::create(
           builder, sourceLocation(member.location), TypeRange{}, ValueRange{},
           attrs.getAttrs());
     else
-      declaration = slangir::SourceValueParameterSymbolOp::create(
+      declaration = ir::SVSourceValueParameterSymbolOp::create(
           builder, sourceLocation(member.location), TypeRange{}, ValueRange{},
           attrs.getAttrs());
     declaration->getRegion(0).emplaceBlock();

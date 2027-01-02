@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: talos -emit-slang %t/input.sv -o - | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %t/input.sv -o - | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %t/input.sv -o %t/input.mlir
 // RUN: FileCheck %s --check-prefix=TALOS < %t/input.mlir
 // RUN: talos-opt %t/input.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=SIM
@@ -11,7 +11,7 @@
 // The frontend preserves the semantic role of every direct bin child. Value
 // expressions cannot be confused with iff expressions, and future transition
 // lowering retains its original set/range structure.
-// SLANG: slang.symbol.coverage_bin
+// SLANG: talos.sv.symbol.coverage_bin
 // SLANG-SAME: child_roles = array<i64: 0, 5>
 // SLANG-SAME: transition_range_item_counts = array<i64>
 // SLANG-SAME: transition_set_range_counts = array<i64>

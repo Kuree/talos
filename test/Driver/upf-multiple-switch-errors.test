@@ -1,6 +1,6 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: talos --upf-assume-powered-inputs --upf %t/design.upf -emit-slang %t/design.sv -o %t/design.mlir | FileCheck %s
+# RUN: talos --upf-assume-powered-inputs --upf %t/design.upf -emit-talos %t/design.sv -o %t/design.mlir | FileCheck %s
 # RUN: FileCheck %s --check-prefix=GRAPH --input-file=%t/design.mlir
 # IEEE 1801-2018 6.24.3 and 9.2.2:
 # An unresolved net has one driver. Cascades can name a supplying switch

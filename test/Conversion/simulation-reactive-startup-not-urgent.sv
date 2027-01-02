@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=generic' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=generic' | FileCheck %s
 
 // IEEE 1800-2023 4.5: the Reactive region set runs once the Active set is
 // quiescent, and 24.3.1 puts a program's processes in it. Only Active-homed

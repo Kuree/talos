@@ -1,4 +1,4 @@
-// RUN: cd %S && talos -emit-slang %s 2>&1 | FileCheck %s
+// RUN: cd %S && talos -emit-talos %s 2>&1 | FileCheck %s
 
 `timescale 1ns / 1ps
 
@@ -24,7 +24,7 @@ module sdf_kinds_top;
 endmodule
 
 // LABEL (32.4.3) changes the specparam value.
-// CHECK: slang.symbol.specparam {{.*}}constant_value = "5"
+// CHECK: talos.sv.symbol.specparam {{.*}}constant_value = "5"
 // PATHPULSE (30.7.3) reject 0.5 ns and error 1 ns replace the defaults.
 // CHECK: timing_error_fs = array<i64: 1000000>
 // CHECK-SAME: timing_reject_fs = array<i64: 500000>
@@ -34,4 +34,4 @@ endmodule
 // A use of the annotated specparam is marked so its fold is recomputed.
 // CHECK: sdf_annotated_specparam
 // INTERCONNECT (32.4.4) is a delay at the connection of its load.
-// CHECK: slang.port.connection {{.*}}sdf_interconnect = array<i64: 3000000,
+// CHECK: talos.sv.port.connection {{.*}}sdf_interconnect = array<i64: 3000000,

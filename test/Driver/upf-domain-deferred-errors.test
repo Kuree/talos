@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/missing.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s
-// RUN: talos --upf %t/missing.upf --upf %t/complete.upf -emit-slang %t/design.sv -o - | FileCheck %s --check-prefix=COMPLETE
+// RUN: not talos --upf %t/missing.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s
+// RUN: talos --upf %t/missing.upf --upf %t/complete.upf -emit-talos %t/design.sv -o - | FileCheck %s --check-prefix=COMPLETE
 // IEEE 1801-2018 6.20: -elements must appear at least once, including
 // across later files. Its presence and an empty extent are separate facts.
 // CHECK: missing.upf:1:1

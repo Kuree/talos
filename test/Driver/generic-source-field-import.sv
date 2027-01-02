@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o /dev/null
+// RUN: talos -emit-talos %s -o /dev/null
 // RUN: talos -emit-talos %s -o /dev/null
 
 // Importing unused generic source inventory must not bind dependent fields,

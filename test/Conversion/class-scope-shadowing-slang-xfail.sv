@@ -1,7 +1,7 @@
 // XFAIL: *
 // IEEE 1800-2023 8.23: the class scope operator selects the class's member despite a same-named method in another class.
 // Slang 12.2.0+0 reports "unknown class or package 'Helper'".
-// RUN: talos --std=1800-2023 -emit-slang %s -o %t
+// RUN: talos --std=1800-2023 -emit-talos %s -o %t
 
 class Helper;
   static function int value(); return 11; endfunction

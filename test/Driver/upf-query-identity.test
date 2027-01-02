@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/design.upf -emit-slang %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/design.upf -emit-talos %t/design.sv -o %t.mlir | FileCheck %s
 // IEEE 1801-2018 5.3.5/6.31 and IEEE 1800-2023 5.6.1/7.4:
 // escaped literal indices and array selectors have separate identities;
 // escaped navigation names remain literal, and enum selections are flat.

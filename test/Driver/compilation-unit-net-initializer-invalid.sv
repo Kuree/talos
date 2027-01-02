@@ -1,5 +1,5 @@
 // RUN: %split-file %s %t
-// RUN: not talos --std=1800-2023 --top=top --vpi=off -emit-slang %t/invalid.sv -o /dev/null 2>&1 | FileCheck %s
+// RUN: not talos --std=1800-2023 --top=top --vpi=off -emit-talos %t/invalid.sv -o /dev/null 2>&1 | FileCheck %s
 // RUN: not talos --std=1800-2023 --top=top --vpi=full -emit-sim %t/invalid.sv -o /dev/null 2>&1 | FileCheck %s
 // RUN: talos --std=1800-2023 --top=top --vpi=full -emit-sim %t/valid.sv -o /dev/null
 

@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=auto sim-opt-level=3' | FileCheck %s
 
 // IEEE 1800-2023 4.9.4, 10.4.2: an NBA evaluates its right-hand side when it
 // runs and updates the target in the NBA region, and the collector may run in

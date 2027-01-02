@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s
+// RUN: talos -emit-raw-talos %s | FileCheck %s
 
 // slang elaborates only the selected arm of a generate condition and models the
 // other one with Invalid* placeholders, reporting nothing about it because that
@@ -24,15 +24,15 @@ endmodule
 
 // The unselected arms are imported as uninstantiated declarations; their
 // unresolvable contents are placeholders that never reach the design.
-// CHECK: slang.symbol.generate_block
+// CHECK: talos.sv.symbol.generate_block
 // CHECK-SAME: hierarchical_name = "top.g_impl"
 // CHECK-SAME: is_uninstantiated = true
-// CHECK: slang.symbol.generate_block
+// CHECK: talos.sv.symbol.generate_block
 // CHECK-SAME: hierarchical_name = "top.g_fcov"
 // CHECK-SAME: is_uninstantiated = true
 
 // The elaborated arm is imported normally and drives the output.
-// CHECK: slang.symbol.generate_block
+// CHECK: talos.sv.symbol.generate_block
 // CHECK-SAME: hierarchical_name = "top.g_no_fcov"
 // CHECK-SAME: is_uninstantiated = false
-// CHECK: slang.symbol.continuous_assign
+// CHECK: talos.sv.symbol.continuous_assign

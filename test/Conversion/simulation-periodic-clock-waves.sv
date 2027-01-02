@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 timing=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 timing=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s < %t.trace
 // RUN: FileCheck %s --check-prefix=PLAN < %t.mlir
 

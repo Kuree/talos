@@ -1,4 +1,4 @@
-// RUN: talos --std=1800-2023 -emit-slang %s -o /dev/null
+// RUN: talos --std=1800-2023 -emit-talos %s -o /dev/null
 // RUN: talos --std=1800-2023 -emit-talos %s -o /dev/null
 module parameterized #(type T = int, type U = T, type V = U);
   localparam type Local = T;

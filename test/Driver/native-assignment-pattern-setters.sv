@@ -4,7 +4,7 @@
 // RUN: %t.o3.native | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.o3.bytecode
 // RUN: %t.o3.bytecode | FileCheck %s
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %s | FileCheck %s --check-prefix=TALOS
 
 package assignment_pattern_types;
@@ -104,9 +104,9 @@ module native_assignment_pattern_setters;
     // CHECK: u=aaa p=f r=12341234 s=fff leaf=2/3 tree=11/33/44/22 words=777
   end
 
-  // SLANG: type_setter_count = 3 : i64, type_setter_types = [!slang.integral<32
-  // SLANG-SAME: !slang.integral<32
-  // SLANG-SAME: !slang.integral<8
+  // SLANG: type_setter_count = 3 : i64, type_setter_types = [!talos.integral<32
+  // SLANG-SAME: !talos.integral<32
+  // SLANG-SAME: !talos.integral<8
   // TALOS: type_setter_count = 3 : i64, type_setter_types = [!talos.integral<32
   // TALOS-SAME: !talos.integral<32
   // TALOS-SAME: !talos.integral<8

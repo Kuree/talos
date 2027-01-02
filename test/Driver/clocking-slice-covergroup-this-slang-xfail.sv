@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: talos -emit-slang %s -o /dev/null
+// RUN: talos -emit-talos %s -o /dev/null
 
 // IEEE 1800-2023 8.11 permits this in a covergroup embedded in a
 // class. Slang diagnoses its use in the clocking event as outside a method.

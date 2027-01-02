@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s 2>&1 | FileCheck %s
+// RUN: talos -emit-talos %s 2>&1 | FileCheck %s
 
 module neg_setup(input wire c, d, output reg n = 0);
   timeunit 1ns; timeprecision 1ps;

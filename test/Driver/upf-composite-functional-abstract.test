@@ -2,9 +2,9 @@
 // RUN: %split-file %s %t
 // RUN: talos --upf %t/design.upf -O3 --mlir-verify-each %t/design.sv -o %t.native && %t.native | FileCheck %s
 // RUN: talos --upf %t/design.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc && %t.bc | FileCheck %s
-// RUN: not talos --upf %t/missing.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
-// RUN: not talos --upf %t/self.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=SELF
-// RUN: not talos --upf %t/cycle.upf -emit-slang %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=CYCLE
+// RUN: not talos --upf %t/missing.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: not talos --upf %t/self.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=SELF
+// RUN: not talos --upf %t/cycle.upf -emit-talos %t/design.sv -o - 2>&1 | FileCheck %s --check-prefix=CYCLE
 // Named abstract suppliers retain independent identities, including after
 // self-alias updates and source-free alias cycles. They are not free primaries.
 // CHECK: abstract functional composite passed

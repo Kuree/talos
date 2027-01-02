@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos --lower-talos-to-sim=opt-level=0 | FileCheck %s --check-prefix=LOWER
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast --lower-talos-to-sim=opt-level=0 | FileCheck %s --check-prefix=LOWER
 // RUN: %talos --std=1800-2023 -O0 --coverage=functional -o %t %s
 // RUN: %t --coverage-output=%t.obcov | FileCheck %s
 // RUN: talos-cov report --format=json %t.obcov | FileCheck %s --check-prefix=REPORT

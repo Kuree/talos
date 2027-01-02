@@ -1,5 +1,5 @@
 // XFAIL: *
-// RUN: %talos -emit-slang %s -o - | FileCheck %s
+// RUN: %talos -emit-talos %s -o - | FileCheck %s
 
 // IEEE 1800-2023 23.10.1: with multiple defparams for a single parameter, the
 // parameter takes the value of the last one in the source text. Slang v11
@@ -13,4 +13,4 @@ module top;
   defparam u.P = 2;
 endmodule
 
-// CHECK: slang.symbol.parameter @{{.*}}.P <{constant_value = "2"
+// CHECK: talos.sv.symbol.parameter @{{.*}}.P <{constant_value = "2"

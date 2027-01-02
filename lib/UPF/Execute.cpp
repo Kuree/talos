@@ -14,7 +14,7 @@
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Verifier.h"
-#include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 #include "talos/Frontend/UPF.h"
 #include "llvm/ADT/IntEqClasses.h"
@@ -247,16 +247,14 @@ struct Session {
       // supply declarations in the HDL instance scope. Slang can give a
       // procedural local an instance-like path. Use declaration ownership
       // so name uniqueness applies within each scope (5.3.3.2).
-      if (isa<slangir::VariableSymbolOp>(op) &&
-          isProceduralHDLDeclaration(op))
+      if (isa<ir::SVVariableSymbolOp>(op) && isProceduralHDLDeclaration(op))
         return;
       if (path)
         declaredHDLNames.insert(path.str());
-      StringRef kind = op->getName().getStringRef();
-      if (path && isa<slangir::VariableSymbolOp, slangir::PortSymbolOp>(op) &&
-          op->getParentOfType<slangir::InstanceSymbolOp>() &&
+      if (path && isa<ir::SVVariableSymbolOp, ir::SVPortSymbolOp>(op) &&
+          op->getParentOfType<ir::SVInstanceSymbolOp>() &&
           isHDLSupplyObject(module, op, hdlSupplyType, symbols)) {
-        if (kind == "slang.symbol.port") {
+        if (isa<ir::SVPortSymbolOp>(op)) {
           if (auto direction = op->getAttrOfType<IntegerAttr>("direction");
               direction && direction.getInt() >= 0 && direction.getInt() <= 2) {
             hdlPorts.insert(path.str());
@@ -265,21 +263,19 @@ struct Session {
                                            direction.getInt()),
                                        false});
           }
-        } else if (kind == "slang.symbol.variable") {
+        } else if (isa<ir::SVVariableSymbolOp>(op)) {
           hdlNets.insert(path.str());
         }
       }
       if (!path ||
-          (kind != "slang.symbol.instance" &&
-           kind != "slang.symbol.generate_block" &&
-           kind != "slang.symbol.variable" && kind != "slang.symbol.net" &&
-           kind != "slang.symbol.port" &&
-           !(kind == "slang.symbol.statement_block" && queries.process(path))))
+          (!isa<ir::SVInstanceSymbolOp, ir::SVGenerateBlockSymbolOp,
+                ir::SVVariableSymbolOp, ir::SVNetSymbolOp, ir::SVPortSymbolOp>(
+               op) &&
+           !(isa<ir::SVStatementBlockSymbolOp>(op) && queries.process(path))))
         return;
-      if (kind != "slang.symbol.port" || !objects.count(path.str()))
+      if (!isa<ir::SVPortSymbolOp>(op) || !objects.count(path.str()))
         objects[path.str()] = op;
-      if (op->getName().getStringRef() == "slang.symbol.instance" &&
-          queries.isTop(path)) {
+      if (isa<ir::SVInstanceSymbolOp>(op) && queries.isTop(path)) {
         tops.insert(path.str());
       }
     });
@@ -296,11 +292,11 @@ struct Session {
     }
     nets.insert(hdlNets.begin(), hdlNets.end());
     supplyPorts.insert(hdlPorts.begin(), hdlPorts.end());
-    module.walk([&](slangir::PortConnectionOp connector) {
+    module.walk([&](ir::SVPortConnectionOp connector) {
       auto kind = connector.getProvenance();
       if (hdlPorts.count(connector.getFormalPath().str()) &&
-          kind != slangir::PortConnectionKind::Omitted &&
-          kind != slangir::PortConnectionKind::ExplicitOpen)
+          kind != ir::SVPortConnectionKind::Omitted &&
+          kind != ir::SVPortConnectionKind::ExplicitOpen)
         connectedHDLPorts.insert(connector.getFormalPath());
     });
     if (tops.size() == 1)
@@ -442,8 +438,8 @@ struct Session {
       referenceFrames.back().references.push_back(
           {path.str(), scope, top, declarationLocation(), true});
     auto found = objects.find(path.str());
-    if (found != objects.end() && found->second->getName().getStringRef() ==
-                                      "slang.symbol.generate_block") {
+    if (found != objects.end() &&
+        isa<ir::SVGenerateBlockSymbolOp>(found->second)) {
       error("cannot create UPF objects in a generate block (IEEE 1801-2018 "
             "clause 3)");
       return false;
@@ -1042,12 +1038,12 @@ struct Session {
     Type scalar = type ? type.getValue() : Type{};
     // IEEE 1801-2018 6.22: a one-bit HDL control can also be written as a
     // packed array with singleton dimensions (for example, logic [0:0]).
-    while (auto array = dyn_cast_or_null<slangir::PackedArrayType>(scalar)) {
+    while (auto array = dyn_cast_or_null<ir::RangedPackedArrayType>(scalar)) {
       if (array.getLeft() != array.getRight())
         break;
       scalar = array.getElementType();
     }
-    auto integral = dyn_cast_or_null<slangir::IntegralType>(scalar);
+    auto integral = dyn_cast_or_null<ir::IntegralType>(scalar);
     if (!integral || integral.getWidth() != 1) {
       error("UPF control requires a one-bit integral design object: " + path);
       return false;
@@ -1503,14 +1499,13 @@ struct Session {
       llvm::StringSet<> parents;
       if (!atModelTop)
         for (const auto &[path, object] : objects)
-          if (isa<slangir::InstanceSymbolOp>(object))
-            if (auto owner =
-                    object->getParentOfType<slangir::InstanceSymbolOp>())
+          if (isa<ir::SVInstanceSymbolOp>(object))
+            if (auto owner = object->getParentOfType<ir::SVInstanceSymbolOp>())
               if (auto ownerPath = owner.getHierarchicalName())
                 parents.insert(*ownerPath);
       bool knownModel = false;
       for (const auto &[path, object] : objects) {
-        if (!isa<slangir::InstanceSymbolOp>(object) || model(path) != name)
+        if (!isa<ir::SVInstanceSymbolOp>(object) || model(path) != name)
           continue;
         knownModel = true;
         if (atModelTop ? !attributes->boundary(path, top, false, true).empty()
@@ -2099,7 +2094,7 @@ struct Session {
       std::string path = object(name);
       bool port = !path.empty() && queries.isPort(path);
       if (path.empty() ||
-          (!port && !isa<slangir::InstanceSymbolOp>(objects.at(path)))) {
+          (!port && !isa<ir::SVInstanceSymbolOp>(objects.at(path)))) {
         error("crossing selector requires an HDL instance or port: " + name);
         return false;
       }
@@ -2196,7 +2191,7 @@ struct Session {
       for (StringRef value : names) {
         std::string path = object(value);
         if (path.empty() || path == scope || !upf::isWithinPath(path, scope) ||
-            !isa<slangir::InstanceSymbolOp>(objects.at(path)))
+            !isa<ir::SVInstanceSymbolOp>(objects.at(path)))
           return error(
               "connect_supply_set element must be a descendant instance: " +
               value);
@@ -2322,9 +2317,9 @@ struct Session {
     auto *context = module.getContext();
     for (StringRef name : names) {
       auto path = queries.resolve(name, scope, top);
-      if (auto op = dyn_cast_or_null<slangir::ProceduralBlockSymbolOp>(
+      if (auto op = dyn_cast_or_null<ir::SVProceduralBlockSymbolOp>(
               queries.process(path))) {
-        if (op.getProcedureKind() != slangir::ProceduralBlockKind::Initial) {
+        if (op.getProcedureKind() != ir::SVProceduralBlockKind::Initial) {
           error("replay selector is not an initial block: " + name);
           return failure();
         }
@@ -2336,7 +2331,7 @@ struct Session {
         continue;
       }
       path = object(name);
-      if (path.empty() || !isa<slangir::InstanceSymbolOp>(objects.at(path))) {
+      if (path.empty() || !isa<ir::SVInstanceSymbolOp>(objects.at(path))) {
         error("replay selector is not an instance or named initial block: " +
               name);
         return failure();
@@ -2364,7 +2359,7 @@ struct Session {
 
   FailureOr<SmallVector<std::string>> replayModelInstances(StringRef name) {
     llvm::StringSet<> definitions;
-    module.walk([&](slangir::DefinitionSymbolOp record) {
+    module.walk([&](ir::SVDefinitionSymbolOp record) {
       StringAttr identity =
           record->getAttrOfType<StringAttr>("hierarchical_name");
       StringAttr declared = record->getAttrOfType<StringAttr>("name");
@@ -2383,7 +2378,7 @@ struct Session {
     bool inside = model(scope) == identity;
     SmallVector<std::string> instances;
     for (auto &[path, op] : objects) {
-      if (!isa<slangir::InstanceSymbolOp>(op) || model(path) != identity)
+      if (!isa<ir::SVInstanceSymbolOp>(op) || model(path) != identity)
         continue;
       if (!inside && (!upf::isWithinPath(path, top) || attributes->leaf(path) ||
                       !attributes->boundary(path, top, true).empty()))
@@ -2614,8 +2609,7 @@ struct Session {
           return error(
               "load_upf -scope requires names rooted in current scope");
         std::string next = object(instance);
-        if (next.empty() || objects.at(next)->getName().getStringRef() !=
-                                "slang.symbol.instance")
+        if (next.empty() || !isa<ir::SVInstanceSymbolOp>(objects.at(next)))
           return error("load_upf scope not found: " + instance);
         scope = top = next;
         contexts.insert(top);
@@ -2647,7 +2641,7 @@ struct Session {
         StringRef instance = Tcl_GetString(target->second);
         savedScope = object(instance);
         if (savedScope.empty() ||
-            !isa<slangir::InstanceSymbolOp>(objects.at(savedScope)))
+            !isa<ir::SVInstanceSymbolOp>(objects.at(savedScope)))
           return error("save_upf scope not found: " + instance);
       }
       savedIntent.request(fileName.str(), std::move(savedScope),
@@ -2734,8 +2728,7 @@ struct Session {
           return false;
         for (auto &name : names) {
           std::string path = object(name);
-          if (path.empty() || objects.at(path)->getName().getStringRef() !=
-                                  "slang.symbol.instance") {
+          if (path.empty() || !isa<ir::SVInstanceSymbolOp>(objects.at(path))) {
             error("power-domain element is not a design instance: " + name);
             return false;
           }
@@ -3701,9 +3694,8 @@ struct Session {
                        "design object; reference vectors directly: " +
                        pair[1]);
         // A created UPF logic port is scalar unsigned logic (6.19/6.22).
-        auto scalar =
-            slangir::IntegralType::get(module.getContext(), 1, false, true, 0,
-                                       0, slangir::IntegralFlavor::Logic);
+        auto scalar = ir::IntegralType::get(module.getContext(), 1, false, true,
+                                            0, 0, ir::SVIntegralFlavor::Logic);
         resolved->types =
             ArrayAttr::get(module.getContext(), {TypeAttr::get(scalar)});
         resolved->signs = DenseBoolArrayAttr::get(module.getContext(), {false});
@@ -4797,7 +4789,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
         scopes.push_back(upf::HierarchyScopeAttr::get(
             module.getContext(), builder.getStringAttr(path),
             builder.getStringAttr(session.queries.parent(path)),
-            object->getName().getStringRef() == "slang.symbol.instance"));
+            isa<ir::SVInstanceSymbolOp>(object)));
     upf::UPFHierarchyOp::create(builder, module.getLoc(),
                                 builder.getArrayAttr(scopes));
   }

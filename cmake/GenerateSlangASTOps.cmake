@@ -1,30 +1,22 @@
 # Generate the repetitive ODS declarations for the exhaustive slang semantic
-# inventory. The generated files still contain one named concrete `def` per AST
-# kind; generation keeps the source and target dialect lists in lockstep.
+# inventory into the Talos dialect (`talos.sv.*`).
 
 function(talos_generate_slang_ast_ops dialect output)
   file(READ
-    "${PROJECT_SOURCE_DIR}/include/talos/Dialect/Slang/SlangASTNodes.def"
+    "${PROJECT_SOURCE_DIR}/include/talos/Dialect/Talos/SlangASTNodes.def"
     inventory)
   string(REGEX MATCHALL
     "SLANG_AST_NODE\\([^,]+, [^,]+, [^)]+\\)"
     entries "${inventory}")
 
-  if(dialect STREQUAL "slang")
-    set(text
-      "include \"talos/Dialect/Slang/SlangOpsBase.td\"\n\n")
-    set(base "SlangASTNodeOp")
-    set(prefix "")
-    set(namespace_prefix "")
-  elseif(dialect STREQUAL "talos")
-    set(text
-      "include \"talos/Dialect/Talos/TalosASTOpsBase.td\"\n\n")
-    set(base "TalosASTNodeOp")
-    set(prefix "SV")
-    set(namespace_prefix "sv.")
-  else()
+  if(NOT dialect STREQUAL "talos")
     message(FATAL_ERROR "unknown AST operation dialect: ${dialect}")
   endif()
+  set(text
+    "include \"talos/Dialect/Talos/TalosASTOpsBase.td\"\n\n")
+  set(base "TalosASTNodeOp")
+  set(prefix "SV")
+  set(namespace_prefix "sv.")
 
   set(count 0)
   foreach(entry IN LISTS entries)
@@ -80,11 +72,7 @@ function(talos_generate_slang_ast_ops dialect output)
       ArbitrarySymbolExpression MemberAccessExpression)
     set(reference_patterns VariablePattern TaggedPattern)
 
-    if(dialect STREQUAL "slang")
-      set(ir_prefix "Slang")
-    else()
-      set(ir_prefix "Talos")
-    endif()
+    set(ir_prefix "Talos")
 
     set(op_base "${base}")
     if(cpp_type STREQUAL "RootSymbol")

@@ -1,7 +1,7 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o %t.mlir 2> %t.trace
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=TRACE < %t.trace
 // RUN: FileCheck %s < %t.mlir
-// RUN: talos -emit-slang %s | talos-opt --test-talos-set-module-attributes='attrs="{native.check_wakeups}"' --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=CHECKED --implicit-check-not='call @talos_rt_v1_static_nba_commit_ordered('
+// RUN: talos -emit-talos %s | talos-opt --test-talos-set-module-attributes='attrs="{native.check_wakeups}"' --test-talos-native-backend='scheduler=eval' | FileCheck %s --check-prefix=CHECKED --implicit-check-not='call @talos_rt_v1_static_nba_commit_ordered('
 // With --debug-check-wakeups each commit of the queue goes through an entry of
 // its own (IEEE 1800-2023 4.6(b), 9.4.2).
 // CHECKED: llvm.call @talos_rt_v1_static_nba_commit_ordered_checked(

@@ -98,7 +98,7 @@ module native_associative_array_core;
   // CHECK-SAME: caseeq=1
   // CHECK-NEXT: formatted=long-key-2 length=10
   // CHECK-NEXT: lookup=19 short=1
-  // SLANG: slang.expression.structured_assignment_pattern
+  // SLANG: talos.sv.expression.structured_assignment_pattern
   // SLANG-SAME: has_default_setter = true
   // SLANG-SAME: index_setter_count = 2
   // SLANG-SAME: member_setter_count = 0

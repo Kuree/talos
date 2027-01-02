@@ -1,9 +1,9 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/inside.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.inside 2>&1 | FileCheck %s --check-prefix=INSIDE
-// RUN: not talos --upf %t/late.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.late 2>&1 | FileCheck %s --check-prefix=INSIDE
-// RUN: talos --upf %t/outside.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.outside | FileCheck %s --check-prefix=OUTSIDE
-// RUN: talos --upf %t/hard-inherited.upf -emit-slang %t/design.sv -o %t.inherited && FileCheck %s --check-prefix=ANONYMOUS --input-file=%t.inherited
+// RUN: not talos --upf %t/inside.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.inside 2>&1 | FileCheck %s --check-prefix=INSIDE
+// RUN: not talos --upf %t/late.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.late 2>&1 | FileCheck %s --check-prefix=INSIDE
+// RUN: talos --upf %t/outside.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.outside | FileCheck %s --check-prefix=OUTSIDE
+// RUN: talos --upf %t/hard-inherited.upf -emit-talos %t/design.sv -o %t.inherited && FileCheck %s --check-prefix=ANONYMOUS --input-file=%t.inherited
 // RUN: not talos --upf %t/hard-parent.upf -emit-sim %t/design.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=PARENT
 // RUN: not talos --upf %t/disabled-alias.upf -emit-sim %t/design.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=DISABLED
 // The public-domain exception does not authorize insertion inside a macro.

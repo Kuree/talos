@@ -1,4 +1,4 @@
-// RUN: cd %S/../Inputs/sdf && talos -emit-slang %s -o %t.mlir
+// RUN: cd %S/../Inputs/sdf && talos -emit-talos %s -o %t.mlir
 // RUN: FileCheck %s < %t.mlir
 
 // IEEE 1800-2023 32.4/.5 and 3.14.1 require exact decimal rounding even when

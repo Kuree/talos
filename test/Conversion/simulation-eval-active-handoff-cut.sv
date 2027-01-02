@@ -1,5 +1,5 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=lowering' -o - | FileCheck %s --check-prefix=BODY
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=lowering' -o - | FileCheck %s --check-prefix=BODY
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 timing=true' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 
 // A writes evict before it reads dirty, which B computes from evict, so
 // Active re-arm interleaving cuts A in source order: A's statements before the

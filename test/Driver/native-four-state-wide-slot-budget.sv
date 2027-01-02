@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang
+// RUN: talos -emit-talos %s -o %t.slang
 // RUN: talos-opt %t.slang --verify-each --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 32 : i64}"},test-talos-native-backend{scheduler=auto sim-opt-level=2 timing=true clocked-kernels=off},materialize-runtime-byte-globals,test-talos-lower-startup-lifecycle)' -o %t.mlir 2> %t.trace && FileCheck %s --check-prefix=SPARSE < %t.trace
 // RUN: talos-opt %t.slang --verify-each --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 0 : i64}"},test-talos-native-backend{scheduler=auto sim-opt-level=2 timing=true clocked-kernels=off})' -o /dev/null 2> %t.full && FileCheck %s --check-prefix=SLOTS < %t.full
 // RUN: talos-translate --mlir-to-llvmir %t.mlir | opt -passes='coro-early,coro-split<reuse-storage>,coro-cleanup,default<O2>' | %llc -filetype=obj -relocation-model=pic -o %t.o

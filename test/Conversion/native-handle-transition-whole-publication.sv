@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=materialize' | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=materialize' | FileCheck %s
 
 // The port's 130-bit always_comb output is copied to `bus` through byte
 // snapshots: a handle-addressed transition of the `_bytes` form. The

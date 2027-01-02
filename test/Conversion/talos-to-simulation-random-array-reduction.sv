@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos --talos-sim-prepare | FileCheck %s
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast --talos-sim-prepare | FileCheck %s
 
 // IEEE 1800-2023 18.5.7.2: in a constraint, an array reduction method is an
 // expression iterated over each element, joined by the method's operator, in

@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/empty.upf -emit-slang %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
+// RUN: not talos --upf %t/empty.upf -emit-talos %t/constant.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CONSTANT
 // RUN: talos --upf %t/empty.upf -O0 --mlir-verify-each %t/no-roots.sv -o %t.o0
 // RUN: not %t.o0 2>&1 | FileCheck %s --check-prefix=EMPTY
 // RUN: talos --upf %t/empty.upf -O3 --mlir-verify-each %t/no-roots.sv -o %t.o3

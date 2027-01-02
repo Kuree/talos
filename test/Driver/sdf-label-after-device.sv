@@ -1,7 +1,7 @@
 // RUN: %split-file %s %t
 // RUN: cd %t && talos -O3 design.sv -o sim && ./sim | FileCheck %s
 // RUN: cd %t && talos -O3 --execution-tier=bytecode design.sv -o sim && ./sim | FileCheck %s
-// RUN: cd %t && talos --vpi=full -emit-slang design.sv -o - | FileCheck %s --check-prefix=IR
+// RUN: cd %t && talos --vpi=full -emit-talos design.sv -o - | FileCheck %s --check-prefix=IR
 
 // The constructs of an SDF file apply in their order. A LABEL evaluates each
 // primitive delay that names the specparam again, so it replaces the value of

@@ -1,7 +1,7 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
 // RUN: cp %S/Inputs/upf/assertions.tcl %t/assertions.tcl
-// RUN: talos --upf %t/power.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
+// RUN: talos --upf %t/power.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s
 // RUN: talos-opt %t.mlir --resolve-upf-domains --canonicalize --cse --verify-each | FileCheck %s --check-prefix=IR --implicit-check-not="clamp = 1"
 // IEEE 1801-2018 5.10/6.16: ordered deltas, leaf identity and atomic
 // rollback apply to membership changes as well as direct broadcasts.

@@ -1,19 +1,19 @@
 // Output selection: -o, debug locations, inputs after --, standard input, and
 // the last action option, which controls the representation that is emitted.
-// RUN: talos -emit-slang -o %t %S/Inputs/macros.sv
+// RUN: talos -emit-talos -o %t %S/Inputs/macros.sv
 // RUN: FileCheck %s --check-prefix=OUTPUT --input-file=%t
-// RUN: talos -emit-slang --mlir-print-debuginfo %S/Inputs/macros.sv | FileCheck %s --check-prefix=DEBUG
-// RUN: cd %S/Inputs && talos -emit-slang -- -dash_input.sv | FileCheck %s --check-prefix=DASH-DASH
-// RUN: talos -emit-slang - < %S/Inputs/macros.sv | FileCheck %s --check-prefix=STDIN
-// RUN: talos -emit-talos -emit-slang %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-SLANG
-// RUN: talos -emit-slang -emit-talos %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-TALOS
+// RUN: talos -emit-talos --mlir-print-debuginfo %S/Inputs/macros.sv | FileCheck %s --check-prefix=DEBUG
+// RUN: cd %S/Inputs && talos -emit-talos -- -dash_input.sv | FileCheck %s --check-prefix=DASH-DASH
+// RUN: talos -emit-talos - < %S/Inputs/macros.sv | FileCheck %s --check-prefix=STDIN
+// RUN: talos -emit-sim -emit-talos %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-TALOS
+// RUN: talos -emit-talos -emit-sim %S/Inputs/macros.sv | FileCheck %s --check-prefix=LAST-SIM
 
-// OUTPUT: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
-// DEBUG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
+// OUTPUT: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
+// DEBUG: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
 // DEBUG: loc(
 // DASH-DASH: hierarchical_name = "dash_dash_input"
 // STDIN: hierarchical_name = "macro_was_undefined"
-// LAST-SLANG: slang.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
-// LAST-SLANG-NOT: talos.
 // LAST-TALOS: talos.sv.symbol.instance @{{[^ ]+}} <{{.*}}hierarchical_name = "macro_was_undefined"
-// LAST-TALOS-NOT: slang.
+// LAST-TALOS-NOT: simulation.design
+// LAST-SIM: simulation.design
+// LAST-SIM-NOT: talos.sv.

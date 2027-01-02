@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/design.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
 // IEEE 1801-2018 6.50/6.51: scoped symbols, typed references, explicit empty
 // selection, Tcl rollback and namespace collisions. Model and procedural

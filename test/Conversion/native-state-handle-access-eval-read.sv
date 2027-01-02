@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=eval stop-after=materialize' --mlir-print-ir-after=prepare-native-fragments -o %t.mlir 2> %t.typed.mlir
 // RUN: FileCheck %s --check-prefix=TYPED < %t.typed.mlir
 // RUN: FileCheck %s --implicit-check-not=schedule.state.load_handle --implicit-check-not=schedule.state.store_handle < %t.mlir

@@ -1,12 +1,12 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/catch.upf -emit-slang %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=CATCH
-// RUN: not talos --upf %t/multiple.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
-// RUN: not talos --upf %t/cycle.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CYCLE
-// RUN: not talos --upf %t/short.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHORT
+// RUN: talos --upf %t/catch.upf -emit-talos %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=CATCH
+// RUN: not talos --upf %t/multiple.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
+// RUN: not talos --upf %t/cycle.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CYCLE
+// RUN: not talos --upf %t/short.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHORT
 // RUN: not talos --upf %t/cascade.upf -emit-sim %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=CASCADE
-// RUN: not talos --upf %t/shared.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHARED
-// RUN: not talos --upf %t/ground.upf -emit-slang %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=GROUND
+// RUN: not talos --upf %t/shared.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=SHARED
+// RUN: not talos --upf %t/ground.upf -emit-talos %t/design.sv -o %t.mlir 2>&1 | FileCheck %s --check-prefix=GROUND
 // IEEE 1801-2018 4.5.4.3/6.14: legal connection scopes and one net per side.
 // 4.5.5.2/9.1: unresolved multiple sources and electrical shorts are errors.
 // Unsupported networks produce diagnostics, with no partial Tcl mutation.

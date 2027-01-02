@@ -4,7 +4,7 @@
 // RUN: talos --upf %t/design.upf -O3 --execution-tier=bytecode --mlir-verify-each %t/design.sv -o %t.bc && %t.bc | FileCheck %s
 // RUN: talos --upf %t/required.upf -O3 --mlir-verify-each %t/design.sv -o %t.required && %t.required | FileCheck %s
 // RUN: not talos --upf %t/collective.upf -emit-sim %t/design.sv -o %t.bad 2>&1 | FileCheck %s --check-prefix=COLLECTIVE
-// RUN: talos --upf %t/design.upf -emit-slang %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
+// RUN: talos --upf %t/design.upf -emit-talos %t/design.sv -o %t.mlir && FileCheck %s --check-prefix=IR --input-file=%t.mlir
 // A parent's default retention never applies to anonymous-owned macro state.
 // The distinct ownership must also be present in the immutable retention plan,
 // before source annotations are consumed or storage is rewritten.

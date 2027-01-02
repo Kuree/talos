@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | FileCheck %s --check-prefix=SLANG
+// RUN: talos -emit-talos %s | FileCheck %s --check-prefix=SLANG
 // RUN: talos -emit-talos %s | FileCheck %s --check-prefix=TALOS
 
 module covergroup_metadata;
@@ -16,19 +16,19 @@ module covergroup_metadata;
   end
 endmodule
 
-// SLANG: slang.type.covergroup_type
+// SLANG: talos.sv.type.covergroup_type
 // SLANG-SAME: constructor_argument_count = 0
 // SLANG-SAME: has_coverage_event = false
 // SLANG-SAME: sample_formal_count = 1
-// SLANG: slang.symbol.covergroup_body
+// SLANG: talos.sv.symbol.covergroup_body
 // SLANG-SAME: option_count = 0
-// SLANG: slang.symbol.coverpoint
+// SLANG: talos.sv.symbol.coverpoint
 // SLANG-SAME: has_iff = true
 // SLANG-SAME: option_count = 0
-// SLANG: slang.symbol.coverage_bin
+// SLANG: talos.sv.symbol.coverage_bin
 // SLANG-SAME: is_default = false
 // SLANG-SAME: value_count = 2
-// SLANG: slang.expression.call <{{.*}}callee_name = "get_inst_coverage"
+// SLANG: talos.sv.expression.call <{{.*}}callee_name = "get_inst_coverage"
 // SLANG-SAME: defaulted_arguments = array<i64: 1, 1>
 
 // TALOS: talos.sv.type.covergroup_type

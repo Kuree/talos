@@ -1,6 +1,6 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: not talos --upf %t/design.upf -emit-slang %t/design.sv -o %t.bad 2>&1 | FileCheck %s
+// RUN: not talos --upf %t/design.upf -emit-talos %t/design.sv -o %t.bad 2>&1 | FileCheck %s
 // Catch must not turn a spent compiler budget into acceptance of incomplete
 // boundary provenance. Property changes reserve their journal work first.
 // CHECK: resource error was caught

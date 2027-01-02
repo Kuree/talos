@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos -o %t.talos.mlir
+// RUN: talos -emit-talos %s | talos-opt --finalize-talos-ast -o %t.talos.mlir
 // RUN: talos-opt %t.talos.mlir --lower-talos-to-sim='vpi=read' > %t.threaded.mlir
 // RUN: talos-opt %t.talos.mlir --lower-talos-to-sim='vpi=read' --mlir-disable-threading > %t.single.mlir
 // RUN: diff -u %t.single.mlir %t.threaded.mlir

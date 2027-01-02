@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o - | FileCheck %s
+// RUN: talos -emit-talos %s -o - | FileCheck %s
 // RUN: talos -emit-sim %s -o - | FileCheck %s --check-prefix=TARGET
 
 `timescale 1ns / 1ns

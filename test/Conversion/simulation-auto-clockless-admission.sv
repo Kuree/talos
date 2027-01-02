@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang.mlir
+// RUN: talos -emit-talos %s -o %t.slang.mlir
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=auto stop-after=graph' --test-talos-native-aot-analysis -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=ADMISSION
 // RUN: talos-opt %t.slang.mlir --test-talos-native-backend='scheduler=auto' | FileCheck %s --check-prefix=EVAL

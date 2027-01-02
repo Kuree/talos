@@ -1,7 +1,7 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: cd %t && not %talos --top=top --upf directory.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s --check-prefix=DIRECTORY
-# RUN: cd %t && not %talos --top=top --upf multiple.upf -emit-slang design.sv -o %t/unused.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
+# RUN: cd %t && not %talos --top=top --upf directory.upf -emit-talos design.sv -o %t/unused.mlir 2>&1 | FileCheck %s --check-prefix=DIRECTORY
+# RUN: cd %t && not %talos --top=top --upf multiple.upf -emit-talos design.sv -o %t/unused.mlir 2>&1 | FileCheck %s --check-prefix=MULTIPLE
 # RUN: not test -e %t/first.upf
 
 # IEEE 1801-2018 6.39. A write error is

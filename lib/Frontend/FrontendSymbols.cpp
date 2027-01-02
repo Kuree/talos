@@ -92,7 +92,7 @@ SlangASTImporter::sourceRangeAttr(slang::SourceRange range,
       isCompilerOwned(end))
     return std::nullopt;
 
-  auto type = slangir::SourceRangeType::get(
+  auto type = ir::SourceRangeType::get(
       builder.getContext(),
       builder.getStringAttr(sourceManager.getFileName(start)),
       static_cast<uint32_t>(sourceManager.getLineNumber(start)),

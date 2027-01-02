@@ -20,7 +20,6 @@ TOOLS = {
 }
 
 DIALECTS = {
-    "slang": ["Slang/SlangOps.td"],
     "talos": ["Talos/TalosOps.td", "Talos/TalosASTOps.td"],
     "simulation": ["Simulation/SimulationOps.td"],
     "schedule": ["Schedule/ScheduleOps.td"],
@@ -155,7 +154,12 @@ def generate(args):
     index.extend(["```", "", "```{toctree}", ":maxdepth: 1", ":caption: Passes", ""])
     for definition in sorted((source / "include/talos").rglob("Passes.td")):
         parent = definition.parent
-        name = (parent.parent.name if parent.name == "Transforms" else parent.name).lower()
+        if parent.name == "Transforms" and parent.parent.name == "talos":
+            name = "transforms"
+        elif parent.name == "Transforms":
+            name = parent.parent.name.lower()
+        else:
+            name = parent.name.lower()
         title = name.capitalize() + " passes"
         text = run([str(tablegen), "-gen-pass-doc", *includes, str(definition)])
         relative = f"passes/{name}.md"

@@ -1,6 +1,6 @@
 # REQUIRES: upf
 # RUN: %split-file %s %t
-# RUN: %talos --top=top --upf %t/design.upf -emit-slang %t/design.sv -o %t/out.mlir | FileCheck %s --match-full-lines
+# RUN: %talos --top=top --upf %t/design.upf -emit-talos %t/design.sv -o %t/out.mlir | FileCheck %s --match-full-lines
 
 # IEEE 1801-2018 6.49 permits an omitted filter and
 # each direction. The 0.3.0 compiler diagnoses the forms parked for 0.4.0.

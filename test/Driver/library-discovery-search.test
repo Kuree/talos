@@ -5,19 +5,19 @@
 
 // The conventional plus spelling is an ordered extension list. Reversing it
 // reverses which same-named library file is selected.
-// RUN: talos -emit-slang -y %S/Inputs/library/discovery/extensions +libext+.first+.first+.second %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=FIRST-EXT
-// RUN: talos -emit-slang -y %S/Inputs/library/discovery/extensions +libext+.second+.first %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=SECOND-EXT
+// RUN: talos -emit-talos -y %S/Inputs/library/discovery/extensions +libext+.first+.first+.second %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=FIRST-EXT
+// RUN: talos -emit-talos -y %S/Inputs/library/discovery/extensions +libext+.second+.first %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=SECOND-EXT
 
 // Directory order is the outer search dimension. An unused syntax-error file
 // proves that -y discovery does not enumerate or parse unrelated sources.
-// RUN: talos -emit-slang -y %S/Inputs/library/discovery/dir_first -y %S/Inputs/library/discovery/dir_second -Y .svlib %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=FIRST-DIR
-// RUN: talos -emit-slang -y %S/Inputs/library/discovery/dir_second -y %S/Inputs/library/discovery/dir_first -Y .svlib %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=SECOND-DIR
+// RUN: talos -emit-talos -y %S/Inputs/library/discovery/dir_first -y %S/Inputs/library/discovery/dir_second -Y .svlib %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=FIRST-DIR
+// RUN: talos -emit-talos -y %S/Inputs/library/discovery/dir_second -y %S/Inputs/library/discovery/dir_first -Y .svlib %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=SECOND-DIR
 
 // -v is the conventional spelling; the preexisting -l spelling remains a
 // compatibility alias and shares the same occurrence order.
-// RUN: talos -emit-slang -Wno-error=duplicate-definition -v %S/Inputs/library/discovery/explicit_first.sv -l %S/Inputs/library/discovery/explicit_last.sv %S/Inputs/library/discovery/top.sv 2>&1 | FileCheck %s --check-prefix=EXPLICIT-LAST
-// RUN: talos -emit-slang -v first=%S/Inputs/library/discovery/explicit_first.sv -v second=%S/Inputs/library/discovery/explicit_last.sv %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=NAMED-FIRST
-// RUN: talos -emit-slang -v second=%S/Inputs/library/discovery/explicit_last.sv -v first=%S/Inputs/library/discovery/explicit_first.sv %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=NAMED-SECOND
+// RUN: talos -emit-talos -Wno-error=duplicate-definition -v %S/Inputs/library/discovery/explicit_first.sv -l %S/Inputs/library/discovery/explicit_last.sv %S/Inputs/library/discovery/top.sv 2>&1 | FileCheck %s --check-prefix=EXPLICIT-LAST
+// RUN: talos -emit-talos -v first=%S/Inputs/library/discovery/explicit_first.sv -v second=%S/Inputs/library/discovery/explicit_last.sv %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=NAMED-FIRST
+// RUN: talos -emit-talos -v second=%S/Inputs/library/discovery/explicit_last.sv -v first=%S/Inputs/library/discovery/explicit_first.sv %S/Inputs/library/discovery/top.sv | FileCheck %s --check-prefix=NAMED-SECOND
 
 // LIBRARY-HELP: --libmap <file>
 // LIBRARY-HELP: -v <file>

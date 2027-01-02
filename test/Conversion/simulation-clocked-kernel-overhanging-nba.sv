@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang
+// RUN: talos -emit-talos %s -o %t.slang
 // RUN: talos-opt %t.slang --test-talos-native-backend='scheduler=eval sim-opt-level=3 stop-after=lowering' | FileCheck %s
 // RUN: talos-opt %t.slang --test-talos-native-backend='scheduler=eval sim-opt-level=3 clocked-kernels=immediate stop-after=lowering' | FileCheck %s --check-prefix=IMMEDIATE
 // RUN: talos-opt %t.slang --test-talos-native-backend='scheduler=eval sim-opt-level=3' | FileCheck %s --check-prefix=BACKEND --implicit-check-not='llvm.call @talos_rt_v1_scheduler_nba('

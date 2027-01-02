@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
+// RUN: talos -emit-talos %s | talos-opt --test-talos-native-backend='scheduler=eval' -o %t.mlir
 // RUN: FileCheck %s --implicit-check-not='llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot' < %t.mlir
 
 // Generated eval admits the datapath of a design whose clock keeps a runtime

@@ -1,8 +1,8 @@
 // REQUIRES: upf
 // RUN: %split-file %s %t
-// RUN: talos --upf %t/design.upf --upf %t/finish.upf -emit-slang --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
+// RUN: talos --upf %t/design.upf --upf %t/finish.upf -emit-talos --mlir-verify-each %t/design.sv -o %t.mlir | FileCheck %s --check-prefix=TCL
 // RUN: talos-opt %t.mlir | talos-opt | FileCheck %s --check-prefix=IR
-// RUN: not talos --upf %t/incomplete.upf -emit-slang %t/design.sv -o %t.bad.mlir 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
+// RUN: not talos --upf %t/incomplete.upf -emit-talos %t/design.sv -o %t.bad.mlir 2>&1 | FileCheck %s --check-prefix=INCOMPLETE
 // RUN: not talos --upf %t/design.upf --upf %t/finish.upf -O0 %t/design.sv -o %t.sim 2>&1 | FileCheck %s --check-prefix=LOWERING
 // IEEE 1801-2018 5.7.3/5.9/6.50/8.3.2: preserve selection provenance and
 // explicit empty selection; merge updates before applying defaults. Conditions

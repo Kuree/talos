@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s -o %t.slang
+// RUN: talos -emit-talos %s -o %t.slang
 // RUN: talos-opt %t.slang --verify-each --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{schedule.native.max_inline_ops = 64 : i64}"},test-talos-native-backend{scheduler=auto sim-opt-level=3 timing=true},materialize-runtime-byte-globals,test-talos-lower-startup-lifecycle)' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=TRACE < %t.trace
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir

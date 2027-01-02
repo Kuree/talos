@@ -16,7 +16,7 @@
 #include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
-#include "talos/Dialect/Slang/SlangOps.h"
+#include "talos/Dialect/Talos/TalosOps.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
 #include "talos/Runtime/SDFAnnotator.h"
@@ -103,39 +103,34 @@ const slang::ast::Type &unwrapTypeAliases(const slang::ast::Type &type);
 bool isWholeTypeSigned(const slang::ast::Type &sourceType);
 
 /// The Slang dialect counterpart of a slang enumeration value.
-slangir::ArgumentDirection convertEnum(slang::ast::ArgumentDirection direction);
-slangir::DriveStrength convertEnum(slang::ast::DriveStrength strength);
-slangir::ChargeStrength convertEnum(slang::ast::ChargeStrength strength);
-slangir::DefinitionKind convertEnum(slang::ast::DefinitionKind kind);
-slangir::ProceduralBlockKind convertEnum(slang::ast::ProceduralBlockKind kind);
-slangir::StatementBlockKind convertEnum(slang::ast::StatementBlockKind kind);
-slangir::SubroutineKind convertEnum(slang::ast::SubroutineKind kind);
-slangir::UnaryOperator convertEnum(slang::ast::UnaryOperator op);
-slangir::BinaryOperator convertEnum(slang::ast::BinaryOperator op);
-slangir::UniquePriorityCheck convertEnum(slang::ast::UniquePriorityCheck check);
-slangir::CaseCondition
-convertEnum(slang::ast::CaseStatementCondition condition);
-slangir::AssertionKind convertEnum(slang::ast::AssertionKind kind);
-slangir::CoverageBinKind
-convertEnum(slang::ast::CoverageBinSymbol::BinKind kind);
-slangir::EdgeKind convertEnum(slang::ast::EdgeKind edge);
-slangir::RangeSelectionKind convertEnum(slang::ast::RangeSelectionKind kind);
-slangir::VariableLifetime convertEnum(slang::ast::VariableLifetime lifetime);
-slangir::Visibility convertEnum(slang::ast::Visibility visibility);
-slangir::RandMode convertEnum(slang::ast::RandMode mode);
-slangir::IntegralFlavor convertEnum(slang::ast::ScalarType::Kind kind);
-slangir::IntegralFlavor
-convertEnum(slang::ast::PredefinedIntegerType::Kind kind);
-slangir::NetKind convertEnum(slang::ast::NetType::NetKind kind);
-slangir::CoverageTransitionRepeatKind
+ir::SVArgumentDirection convertEnum(slang::ast::ArgumentDirection direction);
+ir::SVDriveStrength convertEnum(slang::ast::DriveStrength strength);
+ir::SVChargeStrength convertEnum(slang::ast::ChargeStrength strength);
+ir::SVDefinitionKind convertEnum(slang::ast::DefinitionKind kind);
+ir::SVProceduralBlockKind convertEnum(slang::ast::ProceduralBlockKind kind);
+ir::SVStatementBlockKind convertEnum(slang::ast::StatementBlockKind kind);
+ir::SVSubroutineKind convertEnum(slang::ast::SubroutineKind kind);
+ir::SVUnaryOperator convertEnum(slang::ast::UnaryOperator op);
+ir::SVBinaryOperator convertEnum(slang::ast::BinaryOperator op);
+ir::SVUniquePriorityCheck convertEnum(slang::ast::UniquePriorityCheck check);
+ir::SVCaseCondition convertEnum(slang::ast::CaseStatementCondition condition);
+ir::SVAssertionKind convertEnum(slang::ast::AssertionKind kind);
+ir::SVCoverageBinKind convertEnum(slang::ast::CoverageBinSymbol::BinKind kind);
+ir::EdgeKind convertEnum(slang::ast::EdgeKind edge);
+ir::SVRangeSelectionKind convertEnum(slang::ast::RangeSelectionKind kind);
+ir::SVVariableLifetime convertEnum(slang::ast::VariableLifetime lifetime);
+ir::SVVisibility convertEnum(slang::ast::Visibility visibility);
+ir::SVRandMode convertEnum(slang::ast::RandMode mode);
+ir::SVIntegralFlavor convertEnum(slang::ast::ScalarType::Kind kind);
+ir::SVIntegralFlavor convertEnum(slang::ast::PredefinedIntegerType::Kind kind);
+ir::SVNetKind convertEnum(slang::ast::NetType::NetKind kind);
+ir::SVCoverageTransitionRepeatKind
 convertEnum(slang::ast::CoverageBinSymbol::TransRangeList::RepeatKind kind);
-slangir::NetExpansionHint
-convertEnum(slang::ast::NetSymbol::ExpansionHint hint);
-slangir::AssertionUnaryOperator
-convertEnum(slang::ast::UnaryAssertionOperator op);
-slangir::AssertionBinaryOperator
+ir::SVNetExpansionHint convertEnum(slang::ast::NetSymbol::ExpansionHint hint);
+ir::SVAssertionUnaryOperator convertEnum(slang::ast::UnaryAssertionOperator op);
+ir::SVAssertionBinaryOperator
 convertEnum(slang::ast::BinaryAssertionOperator op);
-slangir::SequenceRepetitionKind
+ir::SVSequenceRepetitionKind
 convertEnum(slang::ast::SequenceRepetition::Kind kind);
 
 // Defined in FrontendTiming.cpp.
@@ -272,7 +267,7 @@ public:
 
 #define SLANG_AST_NODE(Category, Kind, CppType)                                \
   void handle(const slang::ast::CppType &node);
-#include "talos/Dialect/Slang/SlangASTNodes.def"
+#include "talos/Dialect/Talos/SlangASTNodes.def"
 #undef SLANG_AST_NODE
 
   void handle(const slang::ast::InvalidStatement &node);
@@ -765,7 +760,7 @@ private:
 
   void importCoverageOption(const slang::ast::CoverageOptionSetter &setter,
                             const slang::ast::Symbol &owner,
-                            slangir::CoverageOptionOwnerKind ownerKind);
+                            ir::SVCoverageOptionOwnerKind ownerKind);
 
   using OriginalParameterMap =
       llvm::DenseMap<const slang::ast::Symbol *, mlir::FlatSymbolRefAttr>;
@@ -908,7 +903,7 @@ private:
   template <typename Op, typename Node>
   void importNode(const Node &node, bool assertionLocalDeclaration = false);
 
-  slangir::PortConnectionKind
+  ir::SVPortConnectionKind
   getConnectionProvenance(const slang::ast::InstanceSymbol &instance,
                           const slang::ast::PortConnection &connection,
                           const slang::ast::Symbol &externalPort,
