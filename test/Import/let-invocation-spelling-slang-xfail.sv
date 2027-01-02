@@ -22,5 +22,5 @@ endmodule
 // covers the written argument.
 // CHECK: talos.sv.expression.assignment
 // CHECK: talos.sv.expression.named_value {{.*}}referenced_path = "top.result"
-// CHECK: slang.expression.{{[a-z_]+}} <{{.*}}source_range = !talos.source_range<"{{[^"]*}}", 18, 20, "{{[^"]*}}", 18, 32,
+// CHECK: talos.sv.expression.{{[a-z_]+}} <{{.*}}source_range = !talos.source_range<"{{[^"]*}}", 18, 20, "{{[^"]*}}", 18, 32,
 // CHECK: talos.sv.expression.named_value {{.*}}referenced_path = "top.x"{{.*}}source_range = !talos.source_range<"{{[^"]*}}", 18, 30, "{{[^"]*}}", 18, 31,

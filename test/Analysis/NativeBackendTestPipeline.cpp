@@ -292,7 +292,7 @@ void registerNativeBackendTestPipeline() {
   PassRegistration<LowerStartupLifecycleTestPass>();
   PassPipelineRegistration<NativeBackendTestPipelineOptions>(
       "test-talos-native-backend",
-      "Lower Slang dialect input to native LLVM as an executable build does",
+      "Lower Talos IR input to native LLVM as an executable build does",
       buildNativeBackendTestPipeline);
   PassPipelineRegistration<SimulationNativeTestPipelineOptions>(
       "test-talos-simulation-to-native",

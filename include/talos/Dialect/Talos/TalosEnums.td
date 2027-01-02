@@ -663,8 +663,7 @@ def ArrayCmpPredicate : I32EnumAttr<"ArrayCmpPredicate",
 }
 
 // Source-semantic enum attributes used by the concrete talos.sv operation
-// family. Their numeric encodings intentionally match the Slang dialect enums
-// so dialect conversion can preserve the underlying builtin IntegerAttr.
+// family.
 def TalosSVAssignment_Blocking
     : I32EnumAttrCase<"Blocking", 0, "blocking">;
 def TalosSVAssignment_Nonblocking

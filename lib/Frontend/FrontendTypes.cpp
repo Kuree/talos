@@ -1,7 +1,7 @@
-//===- FrontendTypes.cpp - Slang dialect types and enumerations -----------===//
+//===- FrontendTypes.cpp - Talos SV dialect types and enumerations --------===//
 //
 // SlangTypeConverter's members, the conversions of slang enumerations to the
-// Slang dialect's, and the type predicates several importer files share.
+// Talos dialect's, and the type predicates several importer files share.
 //
 //===----------------------------------------------------------------------===//
 

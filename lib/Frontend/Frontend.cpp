@@ -1568,7 +1568,7 @@ endpackage
 
   if (verifyIR && failed(verify(*module))) {
     emitError(UnknownLoc::get(&context))
-        << "imported Slang dialect IR failed verification";
+        << "imported Talos IR failed verification";
     return failure();
   }
   return module;

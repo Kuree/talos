@@ -2010,9 +2010,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                 {*childScope, connection.getFormalOrdinal()}));
       }
     if (powerIntent && isa<semantic::SVProceduralBlockSymbolOp>(unit.source)) {
-      auto body =
-          getNamedProcessBody<semantic::SVTimedStatementOp,
-                              semantic::SVBlockStatementOp>(unit.source);
+      auto body = getNamedProcessBody(unit.source);
       if (body) {
         auto block =
             processSymbols.lookupSymbolIn<semantic::SVStatementBlockSymbolOp>(

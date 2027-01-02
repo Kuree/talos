@@ -1,7 +1,7 @@
 //===- ForeachLoopMetadata.h - Foreach metadata schema ---------*- C++ -*-===//
 //
 // Shared validation and field names for the transient foreach-loop metadata
-// carried by the Slang and Talos semantic dialects.
+// carried by the talos.sv dialect.
 //
 //===----------------------------------------------------------------------===//
 

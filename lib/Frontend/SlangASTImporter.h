@@ -1,9 +1,9 @@
 //===- SlangASTImporter.h - The SystemVerilog importer ----------*- C++ -*-===//
 //
-// SlangASTImporter walks slang's elaborated semantic AST and builds the Slang
+// SlangASTImporter walks slang's elaborated semantic AST and builds the Talos
 // dialect module: one operation per AST node, with attributes for what the node
 // carries and symbol references between them. Its members live in the
-// Frontend*.cpp files; SlangTypeConverter turns slang types into Slang dialect
+// Frontend*.cpp files; SlangTypeConverter turns slang types into Talos dialect
 // types. This header is private to lib/Frontend.
 //
 //===----------------------------------------------------------------------===//
@@ -102,7 +102,7 @@ const slang::ast::Type &unwrapTypeAliases(const slang::ast::Type &type);
 /// typedef is not (see the definition).
 bool isWholeTypeSigned(const slang::ast::Type &sourceType);
 
-/// The Slang dialect counterpart of a slang enumeration value.
+/// The Talos dialect counterpart of a slang enumeration value.
 ir::SVArgumentDirection convertEnum(slang::ast::ArgumentDirection direction);
 ir::SVDriveStrength convertEnum(slang::ast::DriveStrength strength);
 ir::SVChargeStrength convertEnum(slang::ast::ChargeStrength strength);
@@ -163,7 +163,7 @@ std::string formatDataConstant(const slang::ConstantValue &value,
                                bool twoState);
 
 /// Converts every slang semantic type that can occur on an elaborated AST node
-/// into a concrete Slang dialect type. Aliases are represented by their own AST
+/// into a concrete Talos dialect type. Aliases are represented by their own AST
 /// operations while their semantic type points at the canonical target.
 class SlangTypeConverter {
 public:

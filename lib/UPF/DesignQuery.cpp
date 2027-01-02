@@ -380,9 +380,7 @@ DesignQuery::DesignQuery(ModuleOp module) {
   module.walk([&](ir::SVProceduralBlockSymbolOp procedure) {
     if (uninstantiated(procedure))
       return;
-    auto body =
-        getNamedProcessBody<ir::SVTimedStatementOp, ir::SVBlockStatementOp>(
-            procedure);
+    auto body = getNamedProcessBody(procedure);
     if (!body)
       return;
     auto declaration =
@@ -486,8 +484,7 @@ Operation *DesignQuery::processBody(StringRef path) const {
   if (!procedure)
     return nullptr;
   auto body =
-      getNamedProcessBody<ir::SVTimedStatementOp, ir::SVBlockStatementOp>(
-          cast<ir::SVProceduralBlockSymbolOp>(procedure));
+      getNamedProcessBody(cast<ir::SVProceduralBlockSymbolOp>(procedure));
   return body ? body.getOperation() : nullptr;
 }
 bool DesignQuery::isNamedBlock(StringRef path) const {

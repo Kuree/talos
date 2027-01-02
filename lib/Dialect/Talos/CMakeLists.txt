@@ -1,5 +1,6 @@
 add_mlir_library(TalosIR
   TalosDialect.cpp
+  TalosSourceVerifiers.cpp
   TalosASTOpDefs0.cpp
   TalosASTOpDefs1.cpp
   TalosASTOpDefs2.cpp

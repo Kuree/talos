@@ -156,7 +156,7 @@ RULES: list[tuple[str, str, str]] = [
     (r"is not a valid type for a net", "Unsupported net data type", "IEEE 1800 Ch. 6"),
     (r"unknown module", "Module library lookup (-y/+libext)", "IEEE 1800 Ch. 23"),
     (r"has range metadata even though the range is absent", "Range metadata bug", "Bug"),
-    (r"imported Slang dialect IR failed verification", "Slang IR verifier failure", "Bug"),
+    (r"imported (?:Slang dialect|Talos) IR failed verification", "Talos IR verifier failure", "Bug"),
     (r"rejected image: ", "Bytecode image validation", "Bug"),
     (r"stable code-unit ID collision", "Code-unit ID collision", "Bug"),
     (r"invalid semantic AST node", "Frontend rejected the AST", "Frontend"),
