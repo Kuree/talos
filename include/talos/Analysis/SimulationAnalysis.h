@@ -15,6 +15,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SetVector.h"
 
 #include <cstdint>
 #include <optional>
@@ -132,6 +133,26 @@ struct ConsumedBitRange {
 mlir::SmallVector<ConsumedBitRange>
 collectConsumedBitRanges(mlir::Value loadedValue, uint64_t baseLow,
                          uint64_t fullWidth);
+
+/// Strip chained `ViewLikeOpInterface` projections from `value`.
+mlir::Value stripReferenceViews(mlir::Value value);
+
+/// Return the defining `simulation.ref.alloc` if `reference` projects directly
+/// from it through reference-projection ops (and optionally argument-ref
+/// views), or nullptr otherwise.
+mlir::Operation *getLocalAllocation(mlir::Value reference,
+                                    bool includeArgumentViews = false);
+
+/// Whether `reference` projects directly from a local `simulation.ref.alloc`.
+bool isLocalAllocationReference(mlir::Value reference,
+                                bool includeArgumentViews = false);
+
+/// Collect all CFG/PHI source values that `value` can originate from, tracing
+/// through `BranchOpInterface` block arguments and optionally through
+/// reference projections. Returns an empty set if any predecessor edge cannot
+/// be resolved.
+llvm::SetVector<mlir::Value>
+collectReferenceSources(mlir::Value value, bool stripRefProjections = true);
 
 } // namespace talos::analysis
 

@@ -11,6 +11,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -44,39 +45,7 @@ bool holdsBits(Type type) {
 /// The results of operations and the arguments of the function that `value` can
 /// be, or that it selects from if `selects`. Nothing if that is unknown.
 SetVector<Value> getSources(Value value, bool selects) {
-  SetVector<Value> values, sources;
-  values.insert(value);
-  for (size_t index = 0; index != values.size(); ++index) {
-    Value current = values[index];
-    if (Operation *definition = current.getDefiningOp()) {
-      if (selects &&
-          isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-              sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
-        values.insert(definition->getOperand(0));
-      else
-        sources.insert(current);
-      continue;
-    }
-    auto argument = cast<BlockArgument>(current);
-    Block *block = argument.getOwner();
-    if (block->isEntryBlock()) {
-      sources.insert(current);
-      continue;
-    }
-    for (auto predecessor = block->pred_begin();
-         predecessor != block->pred_end(); ++predecessor) {
-      auto branch =
-          dyn_cast<BranchOpInterface>((*predecessor)->getTerminator());
-      Value incoming =
-          branch ? branch.getSuccessorOperands(
-                       predecessor.getSuccessorIndex())[argument.getArgNumber()]
-                 : Value();
-      if (!incoming)
-        return {};
-      values.insert(incoming);
-    }
-  }
-  return sources;
+  return analysis::collectReferenceSources(value, selects);
 }
 
 bool isAllocated(Value source) {

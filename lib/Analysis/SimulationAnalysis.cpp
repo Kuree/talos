@@ -4,6 +4,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -245,6 +247,76 @@ SmallVector<ConsumedBitRange> collectConsumedBitRanges(Value loadedValue,
   for (const ConsumedBitRange &u : relative)
     shifted.push_back({baseLow + u.low, u.width, u.twoStateOnly});
   return shifted;
+}
+
+Value stripReferenceViews(Value value) {
+  while (auto view = value.getDefiningOp<ViewLikeOpInterface>())
+    value = view.getViewSource();
+  return value;
+}
+
+Operation *getLocalAllocation(Value reference, bool includeArgumentViews) {
+  while (Operation *definition = reference.getDefiningOp()) {
+    if (isa<sim::SimRefAllocOp>(definition))
+      return definition;
+    if (isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+            sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition)) {
+      reference = definition->getOperand(0);
+      continue;
+    }
+    if (includeArgumentViews &&
+        isa<sim::SimArgumentRefFromRefOp, sim::SimArgumentRefRetypeOp>(
+            definition)) {
+      reference = definition->getOperand(0);
+      continue;
+    }
+    return nullptr;
+  }
+  return nullptr;
+}
+
+bool isLocalAllocationReference(Value reference, bool includeArgumentViews) {
+  return getLocalAllocation(reference, includeArgumentViews) != nullptr;
+}
+
+llvm::SetVector<Value> collectReferenceSources(Value value,
+                                               bool stripRefProjections) {
+  llvm::SetVector<Value> values, sources;
+  values.insert(value);
+  for (size_t index = 0; index != values.size(); ++index) {
+    Value current = values[index];
+    if (Operation *definition = current.getDefiningOp()) {
+      if (stripRefProjections &&
+          isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+              sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
+        values.insert(definition->getOperand(0));
+      else
+        sources.insert(current);
+      continue;
+    }
+    auto argument = cast<BlockArgument>(current);
+    Block *block = argument.getOwner();
+    if (block->isEntryBlock()) {
+      sources.insert(current);
+      continue;
+    }
+    for (auto predecessor = block->pred_begin();
+         predecessor != block->pred_end(); ++predecessor) {
+      auto branch =
+          dyn_cast<BranchOpInterface>((*predecessor)->getTerminator());
+      if (!branch)
+        return {};
+      SuccessorOperands operands =
+          branch.getSuccessorOperands(predecessor.getSuccessorIndex());
+      if (argument.getArgNumber() >= operands.size())
+        return {};
+      Value incoming = operands[argument.getArgNumber()];
+      if (!incoming)
+        return {};
+      values.insert(incoming);
+    }
+  }
+  return sources;
 }
 
 } // namespace talos::analysis

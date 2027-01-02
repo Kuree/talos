@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Simulation/OutputFormat.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -58,21 +59,10 @@ SmallVector<Signal, 1> getSignals(const HandleDataflowResult &handles,
 }
 
 /// Whether `handle` projects directly from local storage allocated by this
-/// activation (IEEE 1800-2023 21.2.3: never trace through non-view operands
-/// such as an `arith.select` condition or a loaded handle).
+/// activation (IEEE 1800-2023 21.2.3).
 bool isOwnStorage(Value handle) {
-  while (Operation *view = handle.getDefiningOp()) {
-    if (isa<sim::SimRefAllocOp>(view))
-      return true;
-    if (isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-            sim::SimRefArrayElementOp, sim::SimRefSubelementOp,
-            sim::SimArgumentRefFromRefOp, sim::SimArgumentRefRetypeOp>(view)) {
-      handle = view->getOperand(0);
-      continue;
-    }
-    return false;
-  }
-  return false;
+  return analysis::isLocalAllocationReference(handle,
+                                              /*includeArgumentViews=*/true);
 }
 
 /// Whether `op` only selects a part of the signal that its operand names.

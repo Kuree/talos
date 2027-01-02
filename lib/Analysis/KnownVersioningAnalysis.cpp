@@ -13,6 +13,7 @@
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
@@ -105,12 +106,9 @@ namespace {
 /// Whether `op` is a dynamic selection of a value that needs a range proof, or
 /// one of storage the function allocates.
 bool needsRangeProof(Operation *op) {
-  if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(op)) {
-    Value root = op->getOperand(0);
-    while (auto view = root.getDefiningOp<ViewLikeOpInterface>())
-      root = view.getViewSource();
-    return root.getDefiningOp<sim::SimRefAllocOp>() != nullptr;
-  }
+  if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(op))
+    return stripReferenceViews(op->getOperand(0))
+               .getDefiningOp<sim::SimRefAllocOp>() != nullptr;
   return isa<sim::SimLogicDynExtractOp, sim::SimArrayDynExtractOp>(op) &&
          !isConstantInRangeSelection(op);
 }

@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
@@ -19,15 +20,7 @@ namespace {
 /// Another expression sees that storage only through a reference argument,
 /// whose own writes name nothing.
 bool isOwnStorage(Value reference) {
-  while (Operation *definition = reference.getDefiningOp()) {
-    if (isa<sim::SimRefAllocOp>(definition))
-      return true;
-    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-             sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
-      return false;
-    reference = definition->getOperand(0);
-  }
-  return false;
+  return isLocalAllocationReference(reference);
 }
 
 /// The subroutine that `operation` calls, by name.

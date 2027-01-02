@@ -477,6 +477,7 @@ add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
   Support/ParallelWalkTest.cpp
   Support/PersistentIntMapTest.cpp
   Support/RangeSetTest.cpp
+  Support/SimulationAnalysisTest.cpp
 )
 llvm_update_compile_flags(TalosAnalysisOracleTests)
 # The native runtime prototype check reads the public runtime headers and the

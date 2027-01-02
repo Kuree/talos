@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -172,15 +173,7 @@ private:
 
 /// Whether `reference` selects from storage that this activation allocated.
 bool isOwnStorage(Value reference) {
-  while (Operation *definition = reference.getDefiningOp()) {
-    if (isa<sim::SimRefAllocOp>(definition))
-      return true;
-    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-             sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
-      return false;
-    reference = definition->getOperand(0);
-  }
-  return false;
+  return isLocalAllocationReference(reference);
 }
 
 } // namespace

@@ -5,6 +5,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -29,16 +30,11 @@ bool isPlainValueType(Type type) {
   return false;
 }
 Operation *getLocalSlot(Value reference) {
-  while (Operation *definition = reference.getDefiningOp()) {
-    if (auto alloc = dyn_cast<sim::SimRefAllocOp>(definition))
-      return isPlainValueType(alloc.getType().getElementType()) ? alloc
-                                                                : nullptr;
-    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-             sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
-      return nullptr;
-    reference = definition->getOperand(0);
-  }
-  return nullptr;
+  auto alloc =
+      dyn_cast_or_null<sim::SimRefAllocOp>(getLocalAllocation(reference));
+  return alloc && isPlainValueType(alloc.getType().getElementType())
+             ? alloc.getOperation()
+             : nullptr;
 }
 bool isLocalSlotReference(Value reference) {
   return getLocalSlot(reference) != nullptr;

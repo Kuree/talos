@@ -24,6 +24,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LowerUnit.h"
+#include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
@@ -103,11 +104,7 @@ bool hasUnionWithEvent(Type type) {
   return type.walk(find).wasInterrupted();
 }
 
-Value baseRef(Value value) {
-  while (auto view = value.getDefiningOp<ViewLikeOpInterface>())
-    value = view.getViewSource();
-  return value;
-}
+Value baseRef(Value value) { return analysis::stripReferenceViews(value); }
 
 // The event and storage descriptor spaces are independent.
 using Source = std::pair<sim::CaptureKind, uint64_t>;
