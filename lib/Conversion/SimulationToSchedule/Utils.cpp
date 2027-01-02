@@ -60,7 +60,7 @@ schedule::ContinuationSiteAttr getContinuationSite(Operation *operation) {
             sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp,
             sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp,
             sim::SimProcessControlOp>(
-          [&](auto op) { site = op.getSiteAttr(); });
+          [&](auto op) { site = schedule::getContinuationSite(op); });
   return site;
 }
 

@@ -13,6 +13,7 @@
 #include "talos/Analysis/DemandedBitAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/ElementWatchTable.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"

@@ -130,7 +130,7 @@ namespace {
 // clocking outputs have additional semantics, so neither is admitted here.
 bool canDropUnreadNBA(sim::SimNBAEnqueueOp op,
                       const NativeStaticNBAPlan *plan) {
-  auto site = op.getSiteAttr();
+  auto site = schedule::getNBASite(op);
   if (!plan || !site || op.getDelay() || site.getTiming() ||
       op.getClockingOutputAttr() ||
       site.getStorage() == schedule::ComputeNBAStorageKind::DynamicFrontier ||
@@ -816,7 +816,7 @@ public:
       // path.
       exactDestinationValidity = false;
     }
-    schedule::NBASiteAttr site = op.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(op);
     bool mappedSite =
         site && staticPlan && staticPlan->siteRoots.contains(site.getId());
     uint32_t plannedRoot =
@@ -1360,7 +1360,7 @@ public:
          (native::has<native::TwoState>(module) && directStateEnabled &&
           evalBody));
 
-    schedule::NBASiteAttr site = op.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(op);
     auto staticRoot =
         site && staticPlan
             ? staticPlan->siteRoots.find(site.getId())

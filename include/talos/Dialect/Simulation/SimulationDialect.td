@@ -8,7 +8,7 @@ include "mlir/IR/DialectBase.td"
 def TalosSimulationDialect : Dialect {
   let name = "simulation";
   let cppNamespace = "::talos::sim";
-  let dependentDialects = ["::talos::schedule::ScheduleDialect", "::mlir::arith::ArithDialect",
+  let dependentDialects = ["::mlir::arith::ArithDialect",
                            "::mlir::math::MathDialect",
                            "::talos::runtime::TalosRuntimeDialect",
                            "::talos::cov::CoverageDialect",

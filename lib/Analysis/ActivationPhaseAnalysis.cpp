@@ -7,6 +7,7 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
 
@@ -717,7 +718,7 @@ void ActivationPhaseAnalysis::findCopies(Shared &facts) {
 ActivationPhaseAnalysis::ActivationPhaseAnalysis(
     sim::SimDesignOp design, const HandleDataflowAnalysis &handles)
     : shared(std::make_unique<Shared>(design, handles)) {
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph)
     return;
   Shared &facts = *shared;

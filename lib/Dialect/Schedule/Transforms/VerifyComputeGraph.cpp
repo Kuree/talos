@@ -12,6 +12,7 @@
 
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
 
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
@@ -40,7 +41,8 @@ public:
 /// Compare one persisted attribute against what the analysis re-derived.
 /// `expected` is null when the operation must not carry the attribute at all.
 template <typename AttrT>
-LogicalResult compareSite(Operation *operation, StringRef what, AttrT actual,
+LogicalResult compareSite(Operation *operation, StringRef what,
+                          Attribute actual,
                           const llvm::MapVector<Operation *, AttrT> &expected) {
   auto found = expected.find(operation);
   AttrT wanted = found == expected.end() ? AttrT{} : found->second;
@@ -56,7 +58,7 @@ LogicalResult compareSite(Operation *operation, StringRef what, AttrT actual,
 
 void TalosSimVerifyComputeGraphPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (!graph) {
     design.emitOpError("has no typed compute_graph metadata");
     return signalPassFailure();

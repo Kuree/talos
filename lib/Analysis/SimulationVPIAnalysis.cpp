@@ -12,7 +12,7 @@ namespace talos::analysis {
 SimulationVPIAnalysis SimulationVPIAnalysis::compute(sim::SimDesignOp design) {
   SimulationVPIAnalysis result;
   schedule::ComputeGraphAttr graph =
-      design ? design.getComputeGraphAttr() : nullptr;
+      design ? schedule::getComputeGraph(design) : schedule::ComputeGraphAttr{};
   if (graph) {
     result.mode = graph.getVpi();
     result.computeGraph = true;

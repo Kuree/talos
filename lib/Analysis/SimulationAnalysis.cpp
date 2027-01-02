@@ -80,7 +80,7 @@ NBAMergeSafety::NBAMergeSafety(sim::SimDesignOp design) {
                 design)
           : DenseI64ArrayAttr{};
   schedule::ComputeGraphAttr graph =
-      design ? design.getComputeGraphAttr() : schedule::ComputeGraphAttr{};
+      design ? schedule::getComputeGraph(design) : schedule::ComputeGraphAttr{};
   if (!observed || !graph)
     return;
   known = true;

@@ -365,6 +365,7 @@ add_executable(talos-design-database-dump-test EXCLUDE_FROM_ALL
   "${PROJECT_SOURCE_DIR}/runtime/unittests/GeneratedVPIRTLPropertiesTest.cpp"
 )
 target_link_libraries(talos-design-database-dump-test PRIVATE
+  TalosScheduleIR
   TalosSimulationToBytecode
   talos_rt
   GTest::gtest_main

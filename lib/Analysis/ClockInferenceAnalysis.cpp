@@ -9,6 +9,7 @@
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"

@@ -12,6 +12,7 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -294,7 +295,7 @@ SmallVector<sim::SimManagedStoreOp> overwrittenInitialFields(Block &entry) {
 // anyone can see them. Prove that property at every call on the executable
 // IR, after the frontend has discarded constructor syntax.
 unsigned elidePrivateConstructorStores(sim::SimDesignOp design) {
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return 0;
   struct Candidate {

@@ -375,7 +375,7 @@ struct GroupMonitor {
       sim::SimSuspendAnyOp::create(
           builder, location, watched,
           builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
   }
 };
 } // namespace

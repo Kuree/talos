@@ -4,7 +4,8 @@
 #define TALOS_DIALECT_SIMULATION_SIMULATIONOPS_TD
 
 include "talos/Dialect/DPI/DPIAttrs.td"
-include "talos/Dialect/Schedule/ScheduleAttrs.td"
+include "talos/Dialect/Schedule/ScheduleEnums.td"
+include "talos/Interfaces/ScheduleAttrInterfaces.td"
 include "talos/Dialect/Simulation/SimulationDialect.td"
 include "talos/Dialect/Simulation/SimulationEnums.td"
 include "talos/Dialect/Simulation/SimulationAttrs.td"
@@ -74,7 +75,7 @@ def SimDesignOp : SimOp<"design", [
   }];
   let arguments = (ins SymbolNameAttr:$sym_name,
                        OptionalAttr<I64Attr>:$time_precision_fs,
-                       OptionalAttr<SimComputeGraphAttr>:$compute_graph);
+                       OptionalAttr<ComputeGraphAttrInterface>:$compute_graph);
   let regions = (region AnyRegion : $body);
   let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
   // A region verifier runs after the nested descriptor and code-unit
@@ -4028,8 +4029,8 @@ def SimFuncOp : SimOp<"func", [
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs,
                        OptionalAttr<I64Attr>:$code_unit_id,
-                       OptionalAttr<SimComputeEffectArrayAttr>:$effect_summary,
-                       OptionalAttr<SimFragmentABIAttr>:$fragment_abi,
+                       OptionalAttr<ComputeEffectArrayAttr>:$effect_summary,
+                       OptionalAttr<FragmentABIAttrInterface>:$fragment_abi,
                        OptionalAttr<UnitAttr>:$internal);
   let regions = (region AnyRegion:$body);
   let builders = [OpBuilder<(ins "::llvm::StringRef":$name,
@@ -4124,7 +4125,7 @@ def SimTaskCallOp : SimOp<"task.call", [
   }];
   let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$values,
                        I64Attr:$argument_count,
-                       OptionalAttr<SimContinuationSiteAttr>:$site);
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$callee `(` $values `)` `arguments`
     $argument_count `to` $continuation prop-dict attr-dict `:` type($values)}];
@@ -4166,7 +4167,7 @@ def SimClassVirtualTaskCallOp : SimOp<"class.virtual_task_call", [
                        I64Attr:$signature_id,
                        Variadic<AnyType>:$values,
                        I64Attr:$argument_count,
-                       OptionalAttr<SimContinuationSiteAttr>:$site);
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{
     $receiver `[` $method `]` `slot` $slot
@@ -5066,7 +5067,7 @@ def SimProcessControlOp : SimOp<"process.control", [
   let arguments = (ins SimProcessControlKind:$kind,
                        SimProcessType:$process,
                        Variadic<AnyType>:$continuation_operands,
-                       OptionalAttr<SimContinuationSiteAttr>:$site);
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $process `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
@@ -5273,7 +5274,7 @@ def SimControlBoundaryOp : SimOp<"control.boundary", [
   }];
   let arguments = (ins SimControlType:$activation,
                        Variadic<AnyType>:$resume_operands,
-                       OptionalAttr<SimContinuationSiteAttr>:$site);
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site);
   let successors = (successor AnySuccessor:$resume,
                                AnySuccessor:$body);
   let assemblyFormat = [{$activation `resume` $resume
@@ -6577,7 +6578,7 @@ def SimNBAEnqueueOp : SimOp<"nba.enqueue", [
   }];
   let arguments = (ins AnyType:$value, AnyType:$destination,
                        Optional<SimTimeType>:$delay,
-                       OptionalAttr<SimNBASiteAttr>:$site,
+                       OptionalAttr<NBASiteAttrInterface>:$site,
                        OptionalAttr<I64Attr>:$clocking_output);
   let assemblyFormat = [{$value `to` $destination (`after` $delay^)? prop-dict attr-dict
     `:` functional-type(operands, results)}];
@@ -7193,7 +7194,7 @@ def SimEventTriggerOp
   let summary = "trigger a named event immediately or schedule its occurrence";
   let arguments = (ins SimEventType : $event, Optional<SimTimeType>:$delay,
                        BoolAttr : $nonblocking,
-                       OptionalAttr<SimEventSiteAttr>:$site,
+                       OptionalAttr<EventSiteAttrInterface>:$site,
                        OptionalAttr<UnitAttr>:$replaceable);
   let assemblyFormat = "$event (`after` $delay^)? `nonblocking` `=` "
                        "$nonblocking prop-dict attr-dict";
@@ -7508,7 +7509,7 @@ class SimSuspendOp<string mnemonic, dag extraArgs = (ins),
     identity and `resume_region` optionally selects the resumption region.
   }];
   let arguments = !con(extraArgs, (ins Variadic<AnyType>:$continuation_operands,
-                                      OptionalAttr<SimContinuationSiteAttr>:$site,
+                                      OptionalAttr<ContinuationSiteAttrInterface>:$site,
                                       OptionalAttr<SimEventRegion>:$resume_region));
   let successors = (successor AnySuccessor : $continuation);
   let extraClassDeclaration =
@@ -7521,7 +7522,7 @@ class SimSuspendOp<string mnemonic, dag extraArgs = (ins),
 }
 
 def SimSuspendDelayOp : SimSuspendOp<"suspend.delay", (ins SimTimeType:$delay,
-    OptionalAttr<SimTimingSiteAttr>:$timing)> {
+    OptionalAttr<TimingSiteAttrInterface>:$timing)> {
   let summary = "suspend for a delay in design-precision ticks";
   let assemblyFormat = [{$delay `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
@@ -7573,7 +7574,7 @@ def SimSuspendAnyOp : SimOp<"suspend.any", [
   // segment-size attribute in the persistent IR.
   let arguments = (ins Variadic<AnyType>:$values,
                        DenseI32ArrayAttr:$edges,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `edges` $edges `to` $continuation
@@ -7619,7 +7620,7 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
                        I64Attr:$occurrence_site,
                        OptionalAttr<UnitAttr>:$slot_final,
                        OptionalAttr<UnitAttr>:$repeat_event,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{
@@ -7664,7 +7665,7 @@ def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
   }];
   let arguments = (ins Variadic<AnyType>:$values,
                        I32Attr:$event_count,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$values `events` $event_count `to` $continuation
@@ -7733,7 +7734,7 @@ def SimSuspendObserveOp : SimOp<"suspend.observe", [
                        I32Attr:$condition_count,
                        DenseI32ArrayAttr:$edges,
                        DenseI32ArrayAttr:$condition_indices,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{
@@ -7786,7 +7787,7 @@ def SimSuspendJoinOp : SimOp<"suspend.join", [
   // pass to append live values.
   let arguments = (ins SimJoinKind:$kind, Variadic<AnyType>:$values,
                        I64Attr:$process_count,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{$kind $values `processes` $process_count `to`
@@ -7812,7 +7813,7 @@ def SimSuspendChildrenOp : SimOp<"suspend.children", [
   ]> {
   let summary = "suspend until every current direct child has terminated";
   let arguments = (ins Variadic<AnyType>:$continuation_operands,
-                       OptionalAttr<SimContinuationSiteAttr>:$site,
+                       OptionalAttr<ContinuationSiteAttrInterface>:$site,
                        OptionalAttr<SimEventRegion>:$resume_region);
   let successors = (successor AnySuccessor:$continuation);
   let assemblyFormat = [{`to` $continuation

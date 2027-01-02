@@ -345,7 +345,7 @@ bool publishesAssertionInputsInOrder(
   analysis::FormalEffectResolver formals(design, provenance);
   DenseSet<uint64_t> writtenStorage, writtenNets;
   DenseSet<Operation *> proven;
-  for (Attribute node : design.getComputeGraphAttr().getNodes()) {
+  for (Attribute node : schedule::getComputeGraph(design).getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
     if (!fragment)
       continue;
@@ -713,7 +713,7 @@ bool collectTimedWatches(const NativePipelineAnalysis &plan,
   // (IEEE 1800-2023 4.6(b), 10.4.2).
   DenseSet<uint32_t> written;
   analysis::ComputeGraphBlockIndex blocks;
-  for (Attribute node : design.getComputeGraphAttr().getNodes()) {
+  for (Attribute node : schedule::getComputeGraph(design).getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
     if (!fragment)
       continue;
@@ -3089,7 +3089,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           continue;
         current.walk([&, &index = index,
                       &function = function](sim::SimNBAEnqueueOp enqueue) {
-          schedule::NBASiteAttr site = enqueue.getSiteAttr();
+          schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
           auto root = site ? staticNBAPlan.siteRoots.find(site.getId())
                            : staticNBAPlan.siteRoots.end();
           if (root == staticNBAPlan.siteRoots.end() ||
@@ -3163,7 +3163,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       return false;
     };
     module.walk([&](sim::SimNBAEnqueueOp enqueue) {
-      schedule::NBASiteAttr site = enqueue.getSiteAttr();
+      schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
       auto root = site ? staticNBAPlan.siteRoots.find(site.getId())
                        : staticNBAPlan.siteRoots.end();
       if (root == staticNBAPlan.siteRoots.end() ||
@@ -3269,7 +3269,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // A merge-safe root keeps its accumulator and cannot reveal that order.
     bool everySiteOrdered = true;
     module.walk([&](sim::SimNBAEnqueueOp enqueue) {
-      schedule::NBASiteAttr site = enqueue.getSiteAttr();
+      schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
       auto root = site ? staticNBAPlan.siteRoots.find(site.getId())
                        : staticNBAPlan.siteRoots.end();
       if (root != staticNBAPlan.siteRoots.end() &&
@@ -3664,7 +3664,8 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     ArrayAttr fusions =
         ::talos::schedule::get<schedule::metadata::staticFusion>(
             metadataDesign);
-    schedule::ComputeGraphAttr graph = metadataDesign.getComputeGraphAttr();
+    schedule::ComputeGraphAttr graph =
+        schedule::getComputeGraph(metadataDesign);
     if (fusions && graph) {
       for (Attribute fusionAttribute : fusions) {
         auto fusion = dyn_cast<schedule::ComputeFusionAttr>(fusionAttribute);
@@ -3979,7 +3980,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     // old ready bit before execution, allowing the new occurrence to remain
     // queued for the next activation.
     if (schedule::ComputeGraphAttr graph =
-            metadataDesign.getComputeGraphAttr()) {
+            schedule::getComputeGraph(metadataDesign)) {
       SmallVector<SmallVector<uint32_t>> proceduralSuccessors(
           graph.getNodes().size());
       SmallVector<SmallVector<schedule::ComputeEdgeAttr, 0>> sensitivityBySource(
@@ -4560,8 +4561,9 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
     if (evalScheduler) {
       // The physical fragments describe this graph even when no three-tier
       // schedule was materialized.
-      auto graph =
-          metadataDesign ? metadataDesign.getComputeGraphAttr() : nullptr;
+      schedule::ComputeGraphAttr graph =
+          metadataDesign ? schedule::getComputeGraph(metadataDesign)
+                         : schedule::ComputeGraphAttr{};
       resolvedEval = resolveNativeEvalPlan(
           module, executableNodes, *stateLayout, staticNBAPlan,
           staticFanoutPlan, staticActorRoots, *directFragments, evalOwnership,

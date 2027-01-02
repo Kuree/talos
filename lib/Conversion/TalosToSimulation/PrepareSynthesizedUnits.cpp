@@ -258,7 +258,7 @@ void DesignPreparation::synthesizeCodeUnits() {
                 entryBuilder, location, aggregateControlID);
             sim::SimControlBoundaryOp::create(
                 entryBuilder, location, controlActivation, ValueRange{},
-                schedule::ContinuationSiteAttr{}, controlExit, callBlock);
+                ContinuationSiteAttrInterface{}, controlExit, callBlock);
             OpBuilder exitBuilder = OpBuilder::atBlockEnd(controlExit);
             sim::SimReturnOp::create(exitBuilder, location, ValueRange{});
           }
@@ -273,7 +273,7 @@ void DesignPreparation::synthesizeCodeUnits() {
               FlatSymbolRefAttr::get(context, provider.getSymName()),
               providerOperands,
               branchBuilder.getI64IntegerAttr(providerOperands.size()),
-              schedule::ContinuationSiteAttr{}, continuation);
+              ContinuationSiteAttrInterface{}, continuation);
           OpBuilder continuationBuilder = OpBuilder::atBlockEnd(continuation);
           if (controlActivation) {
             sim::SimControlLeaveOp::create(continuationBuilder, location,
@@ -334,7 +334,7 @@ void DesignPreparation::synthesizeCodeUnits() {
           body.push_back(continuation);
           sim::SimSuspendJoinOp::create(
               bodyBuilder, location, sim::JoinKind::All, processes,
-              processes.size(), schedule::ContinuationSiteAttr{},
+              processes.size(), ContinuationSiteAttrInterface{},
               sim::EventRegionAttr{}, continuation);
           OpBuilder continuationBuilder = OpBuilder::atBlockEnd(continuation);
           sim::SimReturnOp::create(continuationBuilder, location, ValueRange{});

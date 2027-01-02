@@ -6,6 +6,7 @@
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
@@ -498,7 +499,7 @@ public:
 } // namespace
 
 WaiterLoadAnalysis::WaiterLoadAnalysis(sim::SimDesignOp design) {
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   auto module = design->getParentOfType<ModuleOp>();
   if (!graph || !module || graph.getVpi() == schedule::ComputeVPIMode::Full)
     return;

@@ -1,5 +1,6 @@
 //===- InterfacesTest.cpp - Unit tests for Talos op interfaces ------------===//
 
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"
@@ -223,6 +224,27 @@ TEST(InterfacesTest, SemanticASTInterface) {
   EXPECT_EQ(ops[1].getASTNodeId(), 43);
   EXPECT_FALSE(ops[1].isExpressionASTNode());
   EXPECT_TRUE(ops[1].isTimingASTNode());
+}
+
+TEST(InterfacesTest, ScheduleAttrInterfaces) {
+  MLIRContext context;
+  context.loadDialect<talos::sim::TalosSimulationDialect,
+                      talos::schedule::ScheduleDialect>();
+  auto cont = talos::schedule::ContinuationSiteAttr::get(&context, 7u);
+  auto timing = talos::schedule::TimingSiteAttr::get(
+      &context, 11u, talos::schedule::ComputeTimingKind::Calendar);
+  auto nba = talos::schedule::NBASiteAttr::get(
+      &context, 13u, 0u, talos::schedule::ComputeNBAStorageKind::FixedSlot,
+      timing);
+  auto event = talos::schedule::EventSiteAttr::get(&context, 17u, 0u, timing);
+  EXPECT_TRUE(isa<talos::LateInlineMetadataAttrInterface>(cont));
+  EXPECT_TRUE(isa<talos::LateInlineMetadataAttrInterface>(timing));
+  EXPECT_TRUE(isa<talos::LateInlineMetadataAttrInterface>(nba));
+  EXPECT_TRUE(isa<talos::LateInlineMetadataAttrInterface>(event));
+  EXPECT_EQ(cast<talos::ContinuationSiteAttrInterface>(cont).getId(), 7u);
+  EXPECT_EQ(cast<talos::TimingSiteAttrInterface>(timing).getId(), 11u);
+  EXPECT_EQ(cast<talos::NBASiteAttrInterface>(nba).getId(), 13u);
+  EXPECT_EQ(cast<talos::EventSiteAttrInterface>(event).getId(), 17u);
 }
 
 } // namespace

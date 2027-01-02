@@ -394,7 +394,7 @@ bool DPIEffectAnalysis::exportsAreUnreachable(ModuleOp module,
   auto designs = module.getOps<sim::SimDesignOp>();
   if (!llvm::hasSingleElement(designs))
     return false;
-  auto graph = (*designs.begin()).getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(*designs.begin());
   if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return false;
 
@@ -549,7 +549,7 @@ void DPIEffectAnalysis::record(sim::SimDesignOp design) {
 }
 
 DPIEffectAnalysis::DPIEffectAnalysis(sim::SimDesignOp design) {
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   bool vpiOff = graph && graph.getVpi() == schedule::ComputeVPIMode::Off;
   if (BoolAttr recorded = dpi::get<dpi::TransparentExports>(design))
     transparentExports = recorded.getValue();

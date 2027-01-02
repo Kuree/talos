@@ -25,6 +25,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/Transforms/SourceMemoryForwarding.h"
@@ -378,7 +379,7 @@ static void preserveEvalNBASiteOrigins(sim::SimFuncOp body) {
   body.walk([&](sim::SimNBAEnqueueOp enqueue) {
     if (::talos::schedule::has<evalOriginNBASiteAttr>(enqueue))
       return;
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     if (site)
       ::talos::schedule::set<evalOriginNBASiteAttr>(
           enqueue, IntegerAttr::get(IntegerType::get(body.getContext(), 64),
@@ -935,13 +936,13 @@ static bool isActiveHandoff(Operation *operation) {
 /// The continuation site of an eval activation's typed wait.
 static schedule::ContinuationSiteAttr getWaitSite(Operation *wait) {
   if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait))
-    return suspend.getSiteAttr();
+    return schedule::getContinuationSite(suspend);
   if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(wait))
-    return suspend.getSiteAttr();
+    return schedule::getContinuationSite(suspend);
   if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(wait))
-    return suspend.getSiteAttr();
+    return schedule::getContinuationSite(suspend);
   if (auto suspend = dyn_cast<sim::SimSuspendObserveOp>(wait))
-    return suspend.getSiteAttr();
+    return schedule::getContinuationSite(suspend);
   return {};
 }
 
@@ -1478,7 +1479,7 @@ materializeStandaloneEvalBody(sim::SimDesignOp design, SymbolTable &symbols,
       createEvalBodyShell(design, symbols, codeUnits, function);
   sim::SimFuncOp evalBody = shell.body;
   auto abandon = [&] { shell.discard(symbols, codeUnits); };
-  schedule::ContinuationSiteAttr activationSite;
+  ContinuationSiteAttrInterface activationSite;
   if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait->getTerminator()))
     activationSite = suspend.getSiteAttr();
   else if (auto suspend =
@@ -1729,8 +1730,8 @@ ifConvertConditionalNBAWrites(sim::SimFuncOp function, Block *protectedWait,
           first.getDestination() != second.getDestination() ||
           first.getValue().getType() != second.getValue().getType())
         continue;
-      schedule::NBASiteAttr firstSite = first.getSiteAttr();
-      schedule::NBASiteAttr secondSite = second.getSiteAttr();
+      schedule::NBASiteAttr firstSite = schedule::getNBASite(first);
+      schedule::NBASiteAttr secondSite = schedule::getNBASite(second);
       if (!firstSite || !secondSite || firstSite.getTiming() ||
           secondSite.getTiming() ||
           firstSite.getStorage() !=
@@ -3429,12 +3430,12 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
   // A publication guard needs a separate clean evaluator before guarded
   // state accesses are lowered in the canonical actor. Its clone names the
   // inherited code unit's wait; the next graph renumbers the continuation.
-  schedule::ContinuationSiteAttr ownerSite;
+  ContinuationSiteAttrInterface ownerSite;
   SmallVector<Attribute> sourceOwners;
   sourceOwners.reserve(candidates.size());
   llvm::SetVector<Attribute> originalOwners;
   for (Candidate &candidate : candidates) {
-    schedule::ContinuationSiteAttr site;
+    ContinuationSiteAttrInterface site;
     if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(candidate.suspend))
       site = suspend.getSiteAttr();
     else if (auto suspend = dyn_cast<sim::SimSuspendAnyOp>(candidate.suspend))
@@ -5004,7 +5005,7 @@ FailureOr<sim::SimFuncOp> materializeFusion(
   SmallVector<Attribute> sourceOwners;
   sourceOwners.reserve(candidates.size());
   for (BodyFusionCandidate &candidate : candidates) {
-    schedule::ContinuationSiteAttr site;
+    ContinuationSiteAttrInterface site;
     if (auto suspend =
             dyn_cast<sim::SimSuspendChangeOp>(candidate.wait->getTerminator()))
       site = suspend.getSiteAttr();
@@ -5272,7 +5273,7 @@ FailureOr<sim::SimFuncOp> materializeFusion(
         evalBody,
         ::talos::schedule::get<::talos::schedule::Field::EvalSourceOwners>(
             fused));
-    schedule::ContinuationSiteAttr activationSite;
+    ContinuationSiteAttrInterface activationSite;
     if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(wait->getTerminator()))
       activationSite = suspend.getSiteAttr();
     else if (auto suspend =
@@ -6851,7 +6852,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
           return !sim::isSuspensionOp(site);
         })) {
       if (!paths)
-        paths.emplace(design, design.getComputeGraphAttr());
+        paths.emplace(design, schedule::getComputeGraph(design));
       SmallVector<StringAttr> members, path;
       for (auto *activation : cohort)
         members.push_back(sources.lookup(activation).getSymNameAttr());
@@ -7048,7 +7049,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
     cohortPlans.push_back(std::move(cohortPlan));
   }
   // Finish all revision-local queries before changing an executable body.
-  auto originalGraph = design.getComputeGraphAttr();
+  auto originalGraph = schedule::getComputeGraph(design);
   // A virtual re-arm runs after the complete body. If a peer then changes a
   // watched value, choose the legal interleaving in which this process
   // re-armed just before that last write (4.7, 9.4.2): resume its body
@@ -7562,7 +7563,7 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
 
 void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  auto originalGraph = design.getComputeGraphAttr();
+  auto originalGraph = schedule::getComputeGraph(design);
   bool rearm =
       interleaveRearms && originalGraph && originalGraph.getWorkers() == 1;
   bool allowBodyCuts =
@@ -7624,7 +7625,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   }
   ArrayAttr fusions =
       ::talos::schedule::get<schedule::metadata::staticBodyFusion>(design);
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (fusions && graph) {
     // A plan is not a revision token. An intervening edit to an outside wait
     // or writer can invalidate every member-local certificate while leaving

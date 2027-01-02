@@ -359,7 +359,7 @@ struct SelectedWait {
       if (retry) {
         suspend = sim::SimSuspendChangeOp::create(
             builder, loc, choice.signal, operands,
-            schedule::ContinuationSiteAttr{}, wait.getResumeRegionAttr(),
+            ContinuationSiteAttrInterface{}, wait.getResumeRegionAttr(),
             resume);
         schedule::set<schedule::Field::ConditionWait>(suspend,
                                                       builder.getUnitAttr());
@@ -373,12 +373,12 @@ struct SelectedWait {
         Value guard = builder.clone(*address, mapping)->getResult(0);
         suspend = sim::SimSuspendEdgeIffOp::create(
             builder, loc, edge, choice.signal, guard, operands,
-            schedule::ContinuationSiteAttr{}, wait.getResumeRegionAttr(),
+            ContinuationSiteAttrInterface{}, wait.getResumeRegionAttr(),
             resume);
       } else
         suspend = sim::SimSuspendEdgeOp::create(
             builder, loc, edge, choice.signal, operands,
-            schedule::ContinuationSiteAttr{}, wait.getResumeRegionAttr(),
+            ContinuationSiteAttrInterface{}, wait.getResumeRegionAttr(),
             resume);
       schedule::set<schedule::Field::ProceduralEventWait>(
           suspend, builder.getUnitAttr());

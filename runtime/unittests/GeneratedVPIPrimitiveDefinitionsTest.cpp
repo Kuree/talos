@@ -6,6 +6,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Parser/Parser.h"
 #include "talos/Conversion/SimulationToBytecode.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Runtime/StableHash.h"
@@ -34,6 +35,7 @@ void checkPrimitiveDefinitions(llvm::ArrayRef<Primitive> expected,
   ASSERT_NE(input, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(input, &context);

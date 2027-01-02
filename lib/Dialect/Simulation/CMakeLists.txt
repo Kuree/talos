@@ -33,9 +33,8 @@ add_mlir_library(TalosSimulationIR
   TalosDesignReflectionIncGen
   TalosNativeAttrsIncGen
   TalosNativeDialectIncGen
-  TalosScheduleAttrsIncGen
-  TalosScheduleOpsIncGen
-  TalosScheduleDialectIncGen
+  TalosScheduleEnumsIncGen
+  TalosScheduleFieldsIncGen
   TalosSimulationDialectIncGen
   TalosSimulationEnumsIncGen
   TalosSimulationAttrsIncGen
@@ -49,6 +48,7 @@ add_mlir_library(TalosSimulationIR
   LINK_LIBS PUBLIC
   TalosSupport
   TalosInterfaces
+  TalosScheduleBase
   TalosCoverageIR
   TalosDPIIR
   TalosNativeIR
@@ -68,8 +68,6 @@ add_mlir_library(TalosSimulationIR
   MLIRSideEffectInterfaces
   MLIRViewLikeInterface
 )
-
-target_link_libraries(TalosSimulationIR PUBLIC TalosScheduleIR)
 
 target_include_directories(TalosSimulationIR PRIVATE
   "${PROJECT_SOURCE_DIR}/runtime/include"

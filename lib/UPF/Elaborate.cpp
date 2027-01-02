@@ -1079,7 +1079,7 @@ struct Lowering {
     sim::SimSuspendAnyOp::create(
         builder, loc, watched,
         builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, step);
+        ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, step);
 
     initializeAcknowledgment(loc, logic, expression, history, delayedDriver,
                              monitor);
@@ -1249,9 +1249,9 @@ struct Lowering {
           auto edges = builder.getDenseI32ArrayAttr(
               SmallVector<int32_t>(arguments.size(), 0));
           arguments.push_back(active);
-          sim::SimSuspendAnyOp::create(
-              builder, loc, arguments, edges, schedule::ContinuationSiteAttr{},
-              sim::EventRegionAttr{}, loop);
+          sim::SimSuspendAnyOp::create(builder, loc, arguments, edges,
+                                       ContinuationSiteAttrInterface{},
+                                       sim::EventRegionAttr{}, loop);
         }
         spawnPowerStateMonitor(loc, monitor);
       }
@@ -1374,7 +1374,7 @@ struct Lowering {
             builder, loc, watched,
             builder.getDenseI32ArrayAttr(
                 SmallVector<int32_t>(watched.size(), 0)),
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+            ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
       spawnPowerStateMonitor(loc, monitor);
     }
     return success();
@@ -1499,7 +1499,7 @@ struct Lowering {
     sim::SimSuspendAnyOp::create(
         builder, loc, watched,
         builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, evaluate);
+        ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, evaluate);
     spawnPowerStateMonitor(loc, monitor);
     return success();
   }
@@ -1615,7 +1615,7 @@ struct Lowering {
       }
       sim::SimSuspendAnyOp::create(
           builder, loc, ValueRange{root}, builder.getDenseI32ArrayAttr({0}),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
       spawnPowerStateMonitor(loc, monitor);
     }
     return success();
@@ -2020,7 +2020,7 @@ struct Lowering {
       builder.setInsertionPointToEnd(wait);
       sim::SimSuspendChangeOp::create(
           builder, fn.getLoc(), watched, ValueRange{},
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, activation);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, activation);
       return success();
     }
     if (waits.size() != 1)
@@ -2276,7 +2276,7 @@ struct Lowering {
       auto *park = new Block;
       owner.getBody().push_back(park);
       sim::SimSuspendForeverOp::create(builder, loc, ValueRange{},
-                                       schedule::ContinuationSiteAttr{},
+                                       ContinuationSiteAttrInterface{},
                                        sim::EventRegionAttr{}, park);
       builder.setInsertionPointToEnd(park);
       sim::SimReturnOp::create(builder, loc, ValueRange{});
@@ -2357,7 +2357,7 @@ struct Lowering {
     sim::SimSuspendAnyOp::create(
         builder, loc, watched,
         builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+        ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
     Operation *firstSpawn = nullptr;
     for (Operation &op : root.getBody().front())
       if (isa<sim::SimSpawnOp>(op)) {
@@ -2963,7 +2963,7 @@ struct Lowering {
       sim::SimSuspendAnyOp::create(
           builder, loc, watched,
           builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
     Operation *firstSpawn = nullptr;
     for (Operation &op : root.getBody().front())
       if (isa<sim::SimSpawnOp>(op)) {

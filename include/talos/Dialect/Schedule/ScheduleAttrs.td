@@ -3,6 +3,7 @@
 #define TALOS_DIALECT_SCHEDULE_ATTRS_TD
 include "talos/Dialect/Schedule/ScheduleDialect.td"
 include "talos/Dialect/Schedule/ScheduleEnums.td"
+include "talos/Interfaces/ScheduleAttrInterfaces.td"
 include "mlir/IR/AttrTypeBase.td"
 include "mlir/IR/BuiltinAttributes.td"
 include "mlir/IR/EnumAttr.td"
@@ -58,7 +59,8 @@ def NBACommitLayoutAttr : ScheduleAttr<"NBACommitLayout", "nba_commit_layout"> {
 // The trigger of a watch is the change that ends the wait. A read with the
 // trigger `event` is made when the event that the same fragment watches
 // happens, as by an iff condition; every other read, when the fragment runs.
-def SimComputeEffectAttr : ScheduleAttr<"ComputeEffect", "effect"> {
+def SimComputeEffectAttr
+    : ScheduleAttr<"ComputeEffect", "effect", [ComputeEffectAttrInterface]> {
   let parameters = (ins EnumParameter<SimComputeEffectKind>:$effect,
       EnumParameter<SimComputeResourceKind>:$resource,
       EnumParameter<SimComputeTargetKind>:$target, "uint64_t":$descriptor,
@@ -244,7 +246,8 @@ def SimComputeRegionAttr : ScheduleAttr<"ComputeRegion", "region"> {
   let genVerifyDecl = 1;
 }
 
-def SimComputeGraphAttr : ScheduleAttr<"ComputeGraph", "graph"> {
+def SimComputeGraphAttr
+    : ScheduleAttr<"ComputeGraph", "graph", [ComputeGraphAttrInterface]> {
   // Root-initializer spawn blocks implicitly order startup entries before
   // initial entries in the same event region (excluding starts_without_waiting).
   // Schedule construction and rank refinement derive these phase constraints
@@ -311,25 +314,34 @@ def SimStaticSuperstepAttr : ScheduleAttr<"StaticSuperstep", "static_superstep">
   let genVerifyDecl = 1;
 }
 
-def SimFragmentABIAttr : ScheduleAttr<"FragmentABI", "fragment_abi"> {
+def SimFragmentABIAttr
+    : ScheduleAttr<"FragmentABI", "fragment_abi", [FragmentABIAttrInterface]> {
   let parameters = (ins "uint32_t":$version,
       "::mlir::DenseI64ArrayAttr":$fragments);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
 
-def SimContinuationSiteAttr : ScheduleAttr<"ContinuationSite", "continuation"> {
+def SimContinuationSiteAttr
+    : ScheduleAttr<"ContinuationSite", "continuation",
+                   [ContinuationSiteAttrInterface,
+                    LateInlineMetadataAttrInterface]> {
   let parameters = (ins "uint32_t":$id);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
-def SimTimingSiteAttr : ScheduleAttr<"TimingSite", "timing_site"> {
+def SimTimingSiteAttr
+    : ScheduleAttr<"TimingSite", "timing_site",
+                   [TimingSiteAttrInterface,
+                    LateInlineMetadataAttrInterface]> {
   let parameters = (ins "uint64_t":$id,
       EnumParameter<SimComputeTimingKind>:$kind);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
-def SimNBASiteAttr : ScheduleAttr<"NBASite", "nba_site"> {
+def SimNBASiteAttr
+    : ScheduleAttr<"NBASite", "nba_site",
+                   [NBASiteAttrInterface, LateInlineMetadataAttrInterface]> {
   let parameters = (ins "uint64_t":$id, "uint32_t":$commit,
       EnumParameter<SimComputeNBAStorageKind>:$storage,
       OptionalParameter<"::talos::schedule::TimingSiteAttr">:$timing);
@@ -337,7 +349,9 @@ def SimNBASiteAttr : ScheduleAttr<"NBASite", "nba_site"> {
   let genVerifyDecl = 1;
 }
 
-def SimEventSiteAttr : ScheduleAttr<"EventSite", "event_site"> {
+def SimEventSiteAttr
+    : ScheduleAttr<"EventSite", "event_site",
+                   [EventSiteAttrInterface, LateInlineMetadataAttrInterface]> {
   let parameters = (ins "uint64_t":$id, "uint32_t":$commit,
       OptionalParameter<"::talos::schedule::TimingSiteAttr">:$timing);
   let assemblyFormat = "`<` struct(params) `>`";

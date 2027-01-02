@@ -327,7 +327,7 @@ bool hasConcreteHandleValues(Operation *operation,
 }
 
 bool isEligibleNBA(sim::SimNBAEnqueueOp enqueue) {
-  schedule::NBASiteAttr site = enqueue.getSiteAttr();
+  schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
   return site && !enqueue.getClockingOutputAttr() && !enqueue.getDelay() &&
          !site.getTiming() &&
          (site.getStorage() == schedule::ComputeNBAStorageKind::FixedSlot ||
@@ -545,7 +545,7 @@ CombinationalFusionAnalysis::CombinationalFusionAnalysis(
     : observationContext(observations), design(design),
       provenance(&provenanceAnalysis), symbols(symbols), dependencyMode(mode),
       assumeArmed(assumeArmed) {
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   // Full foreign mutation needs a range-scoped invalidation route for this
   // idempotent kernel. Existing externally driven evaluators retain their
   // own admission; do not silently extend their contract here.
@@ -1398,7 +1398,7 @@ llvm::DenseSet<StringAttr> schedule::collectRepeatableCombinationalActivations(
       native::has<native::ReadableEvalState>(
           design->getParentOfType<ModuleOp>()) &&
           design.getComputeGraphAttr() &&
-          design.getComputeGraphAttr().getVpi() ==
+          schedule::getComputeGraph(design).getVpi() ==
               schedule::ComputeVPIMode::Read);
   llvm::DenseSet<StringAttr> result;
   const auto &certified =
@@ -1463,7 +1463,7 @@ bool CombinationalFusionAnalysis::isLiveSensitivityEdge(
   // Graph construction and cohort materialization can query the same edge.
   // The liveness result is fixed for a given graph and edge.
   auto design = this->design;
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   auto key = std::make_pair(Attribute(graph), Attribute(edge));
   if (auto found = liveSensitivityEdges.find(key);
       found != liveSensitivityEdges.end())
@@ -1553,7 +1553,7 @@ CombinationalFusionAnalysis::getInterleaveIndex() const {
       if (auto root = analysis::ActivationMemoryAnalysis::getRoot(
               schedule::ComputeResourceKind::Net, net.getId()))
         index.toggleRoots.insert(*root);
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (!graph)
     return index;
   if (graph.getVpi() != schedule::ComputeVPIMode::Off) {
@@ -1680,7 +1680,7 @@ bool CombinationalFusionAnalysis::canReorder(
     return false;
   };
   auto design = this->design;
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (unsupported || !graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return reject({Reason::UnsupportedObservations});
   DenseSet<StringAttr> owners;
@@ -1726,7 +1726,7 @@ DenseSet<uint64_t> CombinationalFusionAnalysis::computeGlitchInsensitiveStorage(
     bool admitHeldState, DenseMap<uint64_t, StringAttr> *observers) const {
   DenseSet<uint64_t> result;
   auto design = this->design;
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (unsupported || !graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return result;
   for (auto storage : design.getOps<sim::SimStorageDeclOp>()) {
@@ -2483,7 +2483,7 @@ void recordReadOnlyNBAWriters(sim::SimDesignOp design) {
 
 std::optional<NBATransientObservers>
 computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   unsigned diagnostics = 0;
   auto explain = [&](StringRef reason, sim::SimFuncOp function = {},
                      schedule::ComputeEffectAttr effect = {}) {

@@ -7,6 +7,7 @@
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationCFG.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/ProcessCleanup.h"
 

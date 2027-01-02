@@ -117,6 +117,7 @@ def TalosSimLowerUnitPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect",
     "mlir::math::MathDialect"
@@ -163,6 +164,7 @@ def TalosSimMaterializeClockedSamplesPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect"
   ];
@@ -194,6 +196,7 @@ def TalosSimMaterializeTriggeredStatesPass
   ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect"
   ];
@@ -863,6 +866,7 @@ def TalosSimExtractPeriodicClocksPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect"
   ];
@@ -891,6 +895,7 @@ def TalosSimMaterializeClockedControlPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect"
   ];
@@ -907,6 +912,7 @@ def TalosSimBuildComputeGraphPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect"
   ];

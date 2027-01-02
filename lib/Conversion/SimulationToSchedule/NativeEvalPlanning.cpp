@@ -1172,7 +1172,7 @@ collectRankedNodes(ModuleOp module, const ResolvedNativeEvalPlan &plan,
 NativeActivationInputs collectNativeActivationInputs(sim::SimDesignOp design,
                                                      bool explain) {
   NativeActivationInputs result;
-  if (!design || !(result.sourceGraph = design.getComputeGraphAttr()))
+  if (!design || !(result.sourceGraph = schedule::getComputeGraph(design)))
     return result;
   analysis::HandleDataflowAnalysis handles(design);
   // IEEE 1800-2023 4.3/4.6/9.4.2: retain the same strict certificate's

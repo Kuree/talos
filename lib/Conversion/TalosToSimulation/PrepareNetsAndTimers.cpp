@@ -650,14 +650,14 @@ void DesignPreparation::materializeNetsAndTimers() {
       } else if (driverHandles.size() == 1) {
         sim::SimSuspendChangeOp::create(
             resolverBuilder, net.getLoc(), driverHandles.front(), ValueRange{},
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+            ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
       } else {
         SmallVector<int32_t> edges(driverHandles.size(),
                                    static_cast<int32_t>(sim::EdgeKind::Change));
         sim::SimSuspendAnyOp::create(
             resolverBuilder, net.getLoc(), driverHandles,
             resolverBuilder.getDenseI32ArrayAttr(edges),
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+            ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
       }
       generatedUnits.push_back({semanticRoot, codeUnitID,
                                 sim::EntryKind::Continuous, symbol, hierarchy,
@@ -719,7 +719,7 @@ void DesignPreparation::materializeNetsAndTimers() {
         if (reactiveHandles.size() == 1) {
           sim::SimSuspendChangeOp::create(reactiveBuilder, net.getLoc(),
                                           reactiveHandles.front(), ValueRange{},
-                                          schedule::ContinuationSiteAttr{},
+                                          ContinuationSiteAttrInterface{},
                                           sim::EventRegionAttr{}, reactiveLoop);
         } else {
           SmallVector<int32_t> edges(
@@ -728,7 +728,7 @@ void DesignPreparation::materializeNetsAndTimers() {
           sim::SimSuspendAnyOp::create(
               reactiveBuilder, net.getLoc(), reactiveHandles,
               reactiveBuilder.getDenseI32ArrayAttr(edges),
-              schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+              ContinuationSiteAttrInterface{}, sim::EventRegionAttr{},
               reactiveLoop);
         }
         generatedUnits.push_back({semanticRoot, reactiveCodeUnitID,
@@ -847,7 +847,7 @@ void DesignPreparation::materializeNetsAndTimers() {
       OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
       sim::SimSuspendEventOp::create(
           waitBuilder, location, entry.getArgument(1), ValueRange{},
-          schedule::ContinuationSiteAttr{},
+          ContinuationSiteAttrInterface{},
           sim::EventRegionAttr::get(context, sim::EventRegion::Reactive),
           publish);
       OpBuilder publishBuilder = OpBuilder::atBlockEnd(publish);
@@ -952,9 +952,9 @@ void DesignPreparation::materializeNetsAndTimers() {
             commitBuilder, location, sim::TimeType::get(context),
             commitBuilder.getI64IntegerAttr(terminal.delayTicks));
         sim::SimSuspendDelayOp::create(
-            commitBuilder, location, delay, schedule::TimingSiteAttr{},
+            commitBuilder, location, delay, TimingSiteAttrInterface{},
             ValueRange{commitEntry.getArgument(1)},
-            schedule::ContinuationSiteAttr{},
+            ContinuationSiteAttrInterface{},
             sim::EventRegionAttr::get(context, sim::EventRegion::Active),
             publish);
         OpBuilder publishBuilder = OpBuilder::atBlockEnd(publish);
@@ -1004,7 +1004,7 @@ void DesignPreparation::materializeNetsAndTimers() {
       OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
       sim::SimSuspendChangeOp::create(
           waitBuilder, location, source, ValueRange{},
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, changed);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, changed);
       OpBuilder changedBuilder = OpBuilder::atBlockEnd(changed);
       Value current = terminal.source.kind == DescriptorInfo::Kind::Net
                           ? Value(sim::SimNetReadOp::create(

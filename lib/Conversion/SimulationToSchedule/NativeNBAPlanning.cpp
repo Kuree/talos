@@ -42,7 +42,7 @@ static bool nbaEnqueueExecutesAtMostOnce(
     const llvm::DenseMap<uint64_t, unsigned> &closureSiteOps,
     const llvm::SmallPtrSetImpl<Operation *> &callees,
     const analysis::StorageWriteAnalysis &writes) {
-  schedule::NBASiteAttr site = enqueue.getSiteAttr();
+  schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
   if (!site)
     return false;
   auto origin = plan.siteSemanticOrigins.find(site.getId());
@@ -148,7 +148,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     plan.siteRoots.try_emplace(site.site, site.root);
   llvm::DenseSet<uint64_t> steadySites;
   module.walk([&](sim::SimNBAEnqueueOp enqueue) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     if (!site)
       return;
     (::talos::schedule::has<::talos::schedule::Field::PreArmingNba>(enqueue)
@@ -198,7 +198,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
         !::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
             function))
       return;
-    auto site = enqueue.getSiteAttr();
+    auto site = schedule::getNBASite(enqueue);
     auto mapped =
         site ? plan.siteRoots.find(site.getId()) : plan.siteRoots.end();
     if (mapped == plan.siteRoots.end())
@@ -322,7 +322,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
             design ? designSymbols.find(design)->second.get() : nullptr;
         function.walk([&](Operation *operation) {
           if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation))
-            if (schedule::NBASiteAttr site = enqueue.getSiteAttr()) {
+            if (schedule::NBASiteAttr site = schedule::getNBASite(enqueue)) {
               auto origin = plan.siteSemanticOrigins.find(site.getId());
               ++facts.sites[origin == plan.siteSemanticOrigins.end()
                                 ? site.getId()
@@ -414,7 +414,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       potentiallyRepeatedSpawns.insert(callee);
   }
   for (sim::SimNBAEnqueueOp enqueue : enqueues) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     auto mapped =
         site ? plan.siteRoots.find(site.getId()) : plan.siteRoots.end();
     if (mapped == plan.siteRoots.end() || mapped->second >= plan.roots.size())
@@ -497,7 +497,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     return entry->second;
   };
   auto startupOnly = [&](sim::SimNBAEnqueueOp enqueue) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     auto function = enqueue->getParentOfType<sim::SimFuncOp>();
     if (!site || site.getTiming() || enqueue.getDelay() || !function ||
         function.getEntryKind() != sim::EntryKind::Initial ||
@@ -525,7 +525,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   llvm::DenseSet<uint64_t> laterOrigins;
   plan.generatedWideRoots.assign(plan.roots.size(), false);
   for (sim::SimNBAEnqueueOp enqueue : enqueues) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     if (!site || !plan.siteRoots.count(site.getId()))
       continue;
     const uint32_t root = plan.siteRoots.lookup(site.getId());
@@ -569,7 +569,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
     llvm::SmallDenseSet<uint64_t, 4> guardedOrigins;
     bool guardedOrderComplete = true;
     for (sim::SimNBAEnqueueOp enqueue : enqueues) {
-      auto site = enqueue.getSiteAttr();
+      auto site = schedule::getNBASite(enqueue);
       if (!site || !plan.siteRoots.contains(site.getId()) ||
           enqueue.getClockingOutputAttr() || enqueue.getDelay() ||
           site.getTiming() ||
@@ -629,7 +629,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   llvm::SmallDenseSet<uint64_t, 4> globalOrigins;
   bool hasUnmappedEnqueue = false;
   module.walk([&](sim::SimNBAEnqueueOp enqueue) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     auto mapped =
         site ? plan.siteRoots.find(site.getId()) : plan.siteRoots.end();
     if (mapped != plan.siteRoots.end() && mapped->second < plan.roots.size() &&
@@ -677,7 +677,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   SmallVector<bool> immediateOnly(plan.roots.size(), true);
   llvm::SmallDenseSet<uint64_t, 8> nonFixedSites;
   module.walk([&](sim::SimNBAEnqueueOp enqueue) {
-    schedule::NBASiteAttr site = enqueue.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
     auto mapped =
         site ? plan.siteRoots.find(site.getId()) : plan.siteRoots.end();
     if (mapped == plan.siteRoots.end())
@@ -853,9 +853,9 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   // A client that watches a variable, or a condition that is tested in the
   // middle of the region, asks for the order of all assignments while the
   // coordinator goes on.
-  const bool vpi =
-      !design || !design.getComputeGraphAttr() ||
-      design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off;
+  const bool vpi = !design || !design.getComputeGraphAttr() ||
+                   schedule::getComputeGraph(design).getVpi() !=
+                       schedule::ComputeVPIMode::Off;
   plan.orderSeenByConditions =
       analysis::NBAConditionAnalysis(design).maySeeOrder();
   plan.generatedBesideOrderedQueue = vpi || plan.orderSeenByConditions;
@@ -871,7 +871,8 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       !sharedCalendar && native::has<native::ReadableEvalState>(module);
   bool closedWriters =
       sourceWriters && design.getComputeGraphAttr() &&
-      design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Full &&
+      schedule::getComputeGraph(design).getVpi() !=
+          schedule::ComputeVPIMode::Full &&
       (sharedCalendar || readFIFO) &&
       !design
            .walk([](Operation *op) {
@@ -954,7 +955,8 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   // accumulator consumes the same change mask for runtime writers.
   plan.wholeChangeBanks.assign(plan.roots.size(), false);
   if (closedWriters && completeWriters &&
-      design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Off &&
+      schedule::getComputeGraph(design).getVpi() ==
+          schedule::ComputeVPIMode::Off &&
       native::has<native::ClosedExecutable>(module) &&
       !schedule::has<schedule::Field::ForceGenericNBA>(module) &&
       !sim::has<sim::metadata::SnapshotPublications>(module)) {
@@ -978,7 +980,7 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
         previousCaptures;
     llvm::SmallDenseSet<uint32_t, 8> overwrites;
     for (sim::SimNBAEnqueueOp enqueue : enqueues) {
-      auto site = enqueue.getSiteAttr();
+      auto site = schedule::getNBASite(enqueue);
       auto target =
           site ? plan.siteRoots.find(site.getId()) : plan.siteRoots.end();
       if (target == plan.siteRoots.end())

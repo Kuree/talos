@@ -10,6 +10,7 @@
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
@@ -394,7 +395,7 @@ void TalosSimBuildComputeGraphPass::runOnOperation() {
   bool pruned = pruneEffectFree && *vpiMode == schedule::ComputeVPIMode::Off &&
                 simlowering::removeEffectFreeProcesses(design) != 0;
   if (reuseKnownCurrentGraph && !pruned) {
-    schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+    schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
     if (graph && graph.getWorkers() == options.workers &&
         graph.getVpi() == options.vpi) {
       if (failed(simlowering::validateComputeGraphStructure(design, graph)))

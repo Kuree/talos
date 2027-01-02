@@ -3,6 +3,7 @@
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -33,7 +34,7 @@ public:
 
 void TalosSimPlanStaticSuperstepPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph) {
     design.emitOpError("static superstep planning requires a verified "
                        "compute graph");

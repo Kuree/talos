@@ -2,6 +2,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;

@@ -1,8 +1,6 @@
 //===- SimulationDialect.cpp - Executable simulation dialect ------------===//
 
 #include "SimulationVerifiers.h"
-#include "talos/Dialect/Schedule/ScheduleAttrs.h"
-#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -201,9 +199,7 @@ bool containsLateInlineMetadata(SimDesignOp design) {
           if (function.getEffectSummaryAttr() || function.getFragmentAbiAttr())
             return WalkResult::interrupt();
         for (NamedAttribute named : collectAttributes(operation))
-          if (isa<schedule::ContinuationSiteAttr, schedule::TimingSiteAttr,
-                  schedule::NBASiteAttr, schedule::EventSiteAttr>(
-                  named.getValue()))
+          if (isa<LateInlineMetadataAttrInterface>(named.getValue()))
             return WalkResult::interrupt();
         return WalkResult::advance();
       })
@@ -578,8 +574,8 @@ struct TalosSimulationInlinerInterface final : public DialectInlinerInterface {
   void processInlinedCallBlocks(
       Operation *call,
       iterator_range<Region::iterator> inlinedBlocks) const final {
-    auto sourceOwner =
-        ::talos::schedule::get<schedule::metadata::evalSourceOwner>(call);
+    Attribute sourceOwner = ::talos::schedule::getAttribute(
+        call, schedule::metadata::evalSourceOwner);
     if (!sourceOwner)
       return;
     for (Block &block : inlinedBlocks)
@@ -588,20 +584,19 @@ struct TalosSimulationInlinerInterface final : public DialectInlinerInterface {
         // the logical process from which it was cloned. Preserve that fact;
         // otherwise inherit the caller's identity through arbitrary helper
         // depth before the call operation is erased by the inliner.
-        if (::talos::schedule::has<schedule::metadata::evalSourceOwner>(
-                operation))
+        if (::talos::schedule::has(operation,
+                                   schedule::metadata::evalSourceOwner))
           return;
         Attribute inheritedOwner = sourceOwner;
         for (Operation *parent = operation->getParentOp(); parent;
              parent = parent->getParentOp())
-          if (auto parentOwner =
-                  ::talos::schedule::get<schedule::metadata::evalSourceOwner>(
-                      parent)) {
+          if (Attribute parentOwner = ::talos::schedule::getAttribute(
+                  parent, schedule::metadata::evalSourceOwner)) {
             inheritedOwner = parentOwner;
             break;
           }
-        ::talos::schedule::set<schedule::metadata::evalSourceOwner>(
-            operation, cast<schedule::SourceOwnerAttr>(inheritedOwner));
+        ::talos::schedule::set(operation, schedule::metadata::evalSourceOwner,
+                               inheritedOwner);
       });
   }
 };

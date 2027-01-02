@@ -34,6 +34,7 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -262,7 +263,7 @@ void TalosSimFuseObservedProcessesPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
   ModuleOp module = design->getParentOfType<ModuleOp>();
   bool report = module && native::has<native::DebugTiming>(module);
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   bool writable = graph && graph.getVpi() == schedule::ComputeVPIMode::Full;
   // A VPI callback nested in a context import can still call a DPI export
   // under VPI read (IEEE 1800-2023 35.5.3). The clock

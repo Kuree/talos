@@ -1015,7 +1015,7 @@ private:
     bool diagnostics = native::has<native::DebugTiming>(getOperation());
     WalkResult status =
         sim::forEachDesignOp(getOperation(), [&](sim::SimDesignOp design) {
-          auto graph = design.getComputeGraphAttr();
+          auto graph = schedule::getComputeGraph(design);
           if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off ||
               !schedule::has<schedule::Field::NbaPrivateInfluence>(design))
             return WalkResult::advance();

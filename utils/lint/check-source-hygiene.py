@@ -142,6 +142,39 @@ for dialect_root in (source / "include/talos/Dialect", source / "lib/Dialect"):
                     "talos/Analysis/ headers"
                 )
 
+sim_cmake = source / "lib/Dialect/Simulation/CMakeLists.txt"
+if sim_cmake.is_file():
+    text = strip_cmake_comments(sim_cmake.read_text(encoding="utf-8"))
+    if re.search(r"\bTalosScheduleIR\b", text):
+        errors.append(
+            "lib/Dialect/Simulation/CMakeLists.txt: "
+            "must not link TalosScheduleIR (breaks dialect DAG)"
+        )
+
+FORBIDDEN_SIM_SCHEDULE_INCLUDE_RE = re.compile(
+    r'^\s*#\s*include\s*"talos/Dialect/Schedule/Schedule(?:Attrs|Dialect|Ops)\.h"'
+)
+for sim_root in (
+    source / "include/talos/Dialect/Simulation",
+    source / "lib/Dialect/Simulation",
+):
+    if not sim_root.is_dir():
+        continue
+    for path in sorted(sim_root.rglob("*")):
+        if path.suffix not in {".h", ".cpp"} or not path.is_file():
+            continue
+        rel = path.relative_to(source).as_posix()
+        if "/Transforms/" in rel:
+            continue
+        for lineno, line in enumerate(
+            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
+            if FORBIDDEN_SIM_SCHEDULE_INCLUDE_RE.match(line):
+                errors.append(
+                    f"{rel}:{lineno}: core simulation dialect file must not "
+                    "include ScheduleAttrs/Dialect/Ops headers"
+                )
+
 if (source / "include/talos/Dialect/Sim").exists():
     errors.append(
         "include/talos/Dialect/Sim: dead forwarding dialect directory must not exist"

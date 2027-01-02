@@ -6,6 +6,7 @@
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 
@@ -183,7 +184,7 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
   auto metadataName = bodyFusion ? schedule::metadata::staticBodyFusion
                                  : schedule::metadata::staticFusion;
   schedule::remove(design, metadataName);
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph || graph.getWorkers() != 1)
     return;
 

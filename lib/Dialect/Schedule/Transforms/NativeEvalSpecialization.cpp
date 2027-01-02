@@ -883,7 +883,8 @@ LogicalResult materializeEvalTwoStateVariants(
     const bool budgetIndependentOwners =
         !frontendTwoState && native::has<native::ClosedExecutable>(module) &&
         schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
-        design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Off;
+        schedule::getComputeGraph(design).getVpi() ==
+            schedule::ComputeVPIMode::Off;
     SmallVector<OptionalPromotion> optional;
     unsigned inductiveOwners = 0;
     for (sim::SimFuncOp source : sources) {

@@ -3,11 +3,12 @@
 #ifndef TALOS_LIB_DIALECT_SIMULATION_TRANSFORMS_COMPUTEFUSION_H
 #define TALOS_LIB_DIALECT_SIMULATION_TRANSFORMS_COMPUTEFUSION_H
 
+#include "mlir/IR/SymbolTable.h"
 #include "talos/Analysis/ActivationRegionAnalysis.h"
 #include "talos/Analysis/RangeSet.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
-#include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include <memory>

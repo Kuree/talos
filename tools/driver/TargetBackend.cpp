@@ -1598,7 +1598,8 @@ LogicalResult emitTargetOutput(ModuleOp module,
   std::string targetError;
   bool graphRequiresBytecode = false;
   sim::forEachDesignOp(module, [&](talos::sim::SimDesignOp design) {
-    talos::schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+    talos::schedule::ComputeGraphAttr graph =
+        talos::schedule::getComputeGraph(design);
     if (!graph)
       return;
     for (mlir::Attribute attribute : graph.getNodes())

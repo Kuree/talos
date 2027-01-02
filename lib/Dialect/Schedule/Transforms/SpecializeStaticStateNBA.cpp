@@ -4,6 +4,7 @@
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -42,7 +43,7 @@ public:
 
 void TalosSimSpecializeStaticStateNBAPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph) {
     design.emitOpError(
         "static specialization requires a verified compute graph");

@@ -14,6 +14,9 @@ def TalosSimVerifyComputeGraphPass
     region membership, fixed site targets, and fragment ABI records. Can also be
     run on reloaded simulation IR.
   }];
+  let dependentDialects = [
+    "talos::schedule::ScheduleDialect"
+  ];
 }
 
 def TalosSimMaterializeGraphRegionsPass
@@ -29,7 +32,8 @@ def TalosSimMaterializeGraphRegionsPass
     two-state promotion closures for native lowering.
   }];
   let dependentDialects = [
-    "talos::sim::TalosSimulationDialect"
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect"
   ];
   let options = [
     Option<"maxAcyclicCost", "max-acyclic-cost", "uint64_t", "4096",
@@ -49,7 +53,8 @@ def TalosSimSpecializeStaticStateNBAPass
     direct-state width limit. Does not clone or rewrite process bodies.
   }];
   let dependentDialects = [
-    "talos::sim::TalosSimulationDialect"
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect"
   ];
   let options = [
     Option<"maxPackedWidth", "max-packed-width", "uint32_t", "64",
@@ -70,7 +75,8 @@ def TalosSimPlanStaticSuperstepPass
     hybrid schedule. At run time the plan runs only while VPI state stays clean.
   }];
   let dependentDialects = [
-    "talos::sim::TalosSimulationDialect"
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect"
   ];
   let options = [
     Option<"missedRemarks", "missed-remarks", "bool", "false",
@@ -89,7 +95,8 @@ def TalosSimFuseComputeFragmentsPass
     continuation boundaries or the CFG.
   }];
   let dependentDialects = [
-    "talos::sim::TalosSimulationDialect"
+    "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect"
   ];
   let options = [
     Option<"bodyFusion", "body-fusion", "bool", "false",
@@ -119,6 +126,7 @@ def TalosSimArmEventCombinationalPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect",
   ];
@@ -139,6 +147,7 @@ def TalosSimFuseObservedProcessesPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::cf::ControlFlowDialect"
   ];
 }
@@ -184,6 +193,7 @@ def TalosSimFuseClockedKernelsPass
   ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::cf::ControlFlowDialect"
   ];
 }
@@ -204,6 +214,7 @@ def PlanCombinationalStatementsPass
     rejected grown cohort falls back to the cohorts it contains.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
+                           "talos::schedule::ScheduleDialect",
                            "mlir::arith::ArithDialect", "mlir::cf::ControlFlowDialect"];
   let options = [Option<"maxMembers", "max-members", "unsigned", "0",
                         "Maximum activations in one statement DAG (0: unlimited)">,
@@ -227,6 +238,7 @@ def TalosSimMaterializeComputeFusionPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect",
     "mlir::cf::ControlFlowDialect", "mlir::ub::UBDialect"
   ];
@@ -290,6 +302,7 @@ def LocalizePrivateEvalStoragePass
     Rebuild the compute graph after changing evaluator memory effects.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
+                          "talos::schedule::ScheduleDialect",
                           "mlir::arith::ArithDialect"];
 }
 
@@ -305,6 +318,7 @@ def PromoteEvalStoragePass
     indexed slots stay addressable. Rebuild the compute graph afterward.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect",
+                          "talos::schedule::ScheduleDialect",
                           "mlir::arith::ArithDialect"];
 }
 
@@ -322,6 +336,7 @@ def TalosSimOptimizeNativeRegionsPass
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
+    "talos::schedule::ScheduleDialect",
     "mlir::arith::ArithDialect", "mlir::cf::ControlFlowDialect"
   ];
 }

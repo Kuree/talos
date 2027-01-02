@@ -778,9 +778,8 @@ LogicalResult DesignVerifier::verifyFunctionDescriptors() {
   // this symbol table with a cached SymbolTableCollection.
   llvm::DenseMap<uint64_t, SimFuncOp> executableCodeUnits;
   for (SimFuncOp function : functions) {
-    bool pendingClockedSamplePlan = static_cast<bool>(
-        ::talos::schedule::get<::talos::schedule::Field::ClockedSamplePlan>(
-            function));
+    bool pendingClockedSamplePlan = ::talos::schedule::has(
+        function, ::talos::schedule::Field::ClockedSamplePlan);
     if (!function.isExternal() &&
         function.getEntryKind() != EntryKind::RootInitializer &&
         !function.getCodeUnitIdAttr() && !pendingClockedSamplePlan)

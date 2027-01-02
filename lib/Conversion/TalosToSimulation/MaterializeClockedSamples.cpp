@@ -4,6 +4,7 @@
 #include "UnitLoweringInputs.h"
 #include "talos/Analysis/RangeSet.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/ClockedSample.h"
 #include "talos/Dialect/Simulation/WaitReadTable.h"

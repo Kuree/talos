@@ -1,6 +1,7 @@
 //===- NBAConditionAnalysis.cpp - Conditions over NBA targets -------------===//
 
 #include "talos/Analysis/NBAConditionAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -228,7 +229,8 @@ private:
 } // namespace
 
 NBAConditionAnalysis::NBAConditionAnalysis(sim::SimDesignOp design) {
-  auto graph = design ? design.getComputeGraphAttr() : nullptr;
+  auto graph =
+      design ? schedule::getComputeGraph(design) : schedule::ComputeGraphAttr{};
   if (!graph)
     return;
   graphKnown = true;

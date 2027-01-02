@@ -22,6 +22,27 @@ def ComputeGraphAttrInterface : AttrInterface<"ComputeGraphAttrInterface"> {
   let cppNamespace = "::talos";
 }
 
+def ComputeEffectAttrInterface : AttrInterface<"ComputeEffectAttrInterface"> {
+  let description = [{
+    Interface implemented by compute-effect attributes carried in
+    `simulation.func`'s effect summary without creating a dialect cycle.
+  }];
+  let cppNamespace = "::talos";
+}
+
+def ComputeEffectArrayAttr
+    : TypedArrayAttrBase<ComputeEffectAttrInterface, "compute effect array"> {
+  let constBuilderCall = "$_builder.getArrayAttr($0)";
+}
+
+def FragmentABIAttrInterface : AttrInterface<"FragmentABIAttrInterface"> {
+  let description = [{
+    Interface implemented by fragment ABI attributes attached to
+    `simulation.func` without creating a dialect cycle.
+  }];
+  let cppNamespace = "::talos";
+}
+
 def ContinuationSiteAttrInterface
     : AttrInterface<"ContinuationSiteAttrInterface"> {
   let description = [{

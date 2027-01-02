@@ -935,7 +935,7 @@ collectInactiveResumptions(ModuleOp module) {
 detail::ContinuationFragments collectContinuationFragments(ModuleOp module) {
   detail::ContinuationFragments result;
   sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
-    schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+    schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
     if (!graph)
       return;
     SymbolTable symbols(design);
@@ -1133,7 +1133,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       SmallVector<std::pair<uint32_t, FlatSymbolRefAttr>> handoffSites;
       if (handoffActor)
         actor.walk([&](Operation *operation) {
-          schedule::ContinuationSiteAttr site;
+          ContinuationSiteAttrInterface site;
           if (auto delay = dyn_cast<schedule::NativeSuspendDelayOp>(operation)) {
             auto body = schedule::get<schedule::Field::EvalHandoffBody>(delay);
             if (!body || !delay.getSiteAttr())
@@ -1240,7 +1240,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
               schedule::has<schedule::Field::EvalRawCaptures>(evalBody) &&
               schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
               native::has<native::ClosedExecutable>(module) &&
-              design.getComputeGraphAttr().getVpi() ==
+              schedule::getComputeGraph(design).getVpi() ==
                   schedule::ComputeVPIMode::Off) {
             actor.walk([&](schedule::NativeSuspendEdgeOp edge) {
               if (edge.getSiteAttr() &&
@@ -1265,7 +1265,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       // can let run_until bypass reset/stimulus continuations entirely.
       bool continuationHasArguments = false;
       actor.walk([&](Operation *operation) {
-        schedule::ContinuationSiteAttr site;
+        ContinuationSiteAttrInterface site;
         if (auto suspend = dyn_cast<schedule::NativeSuspendChangeOp>(operation))
           site = suspend.getSiteAttr();
         else if (auto suspend =
@@ -1363,7 +1363,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                schedule::NativeSuspendAnyOp, schedule::NativeSuspendObserveOp>(
               operation))
         return;
-      schedule::ContinuationSiteAttr site;
+      ContinuationSiteAttrInterface site;
       if (auto suspend = dyn_cast<schedule::NativeSuspendChangeOp>(operation))
         site = suspend.getSiteAttr();
       else if (auto suspend =
@@ -1424,7 +1424,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                                          : suspension.continuation;
       auto isTerminalWait = [&](Block *block) {
         Operation *terminator = block->getTerminator();
-        schedule::ContinuationSiteAttr site;
+        ContinuationSiteAttrInterface site;
         if (auto suspend =
                 dyn_cast<schedule::NativeSuspendChangeOp>(terminator))
           site = suspend.getSiteAttr();
@@ -1462,7 +1462,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
           }
           if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation))
             if (nba.getDelay() ||
-                (nba.getSiteAttr() && nba.getSiteAttr().getTiming())) {
+                (nba.getSiteAttr() && schedule::getNBASite(nba).getTiming())) {
               supported = false;
               break;
             }
@@ -2575,7 +2575,7 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
         }
       }
     actor.walk([&](Operation *operation) {
-      schedule::ContinuationSiteAttr site;
+      ContinuationSiteAttrInterface site;
       if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(operation))
         site = suspend.getSiteAttr();
       else if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(operation))

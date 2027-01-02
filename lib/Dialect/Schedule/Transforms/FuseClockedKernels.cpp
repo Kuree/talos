@@ -43,6 +43,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
@@ -1636,7 +1637,7 @@ void ClockedKernelFusion::reportDiagnostics() {
 void ClockedKernelFusion::run() {
   module = design->getParentOfType<ModuleOp>();
   report = module && native::has<native::DebugTiming>(module);
-  graph = design.getComputeGraphAttr();
+  graph = schedule::getComputeGraph(design);
   readable = graph && graph.getVpi() == schedule::ComputeVPIMode::Read &&
              module && native::has<native::ReadableEvalState>(module);
   if (!graph ||

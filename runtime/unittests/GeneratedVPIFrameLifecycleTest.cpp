@@ -8,6 +8,7 @@
 #include "talos/Conversion/SimulationToBytecode.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 // After the MLIR headers: vpi_user.h defines macros such as vpiType.
@@ -310,6 +311,7 @@ TEST(GeneratedDesignDatabase, FrameSchedulerLifecycle) {
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
                   talos::dpi::DPIDialect, talos::runtime::TalosRuntimeDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(input, &context);

@@ -86,7 +86,7 @@ void addQueueFields(const ReceiverUses &uses, QueueFields &queues) {
 
 void specializeDesign(sim::SimDesignOp design, unsigned &allocations,
                       unsigned &methods, unsigned &fields, bool queueLayout) {
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return;
   SmallVector<sim::SimClassAllocOp> objects;

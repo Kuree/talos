@@ -199,7 +199,7 @@ PrivateQueueUses analyzePrivateQueue(ArrayRef<Value> references,
 // its caller. A second process, watch, unbound access or external observer
 // leaves the canonical managed operation in place (9.2, 9.3, 13.5).
 unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
-  auto graph = design.getComputeGraphAttr();
+  auto graph = schedule::getComputeGraph(design);
   if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
     return 0;
   struct Slot {

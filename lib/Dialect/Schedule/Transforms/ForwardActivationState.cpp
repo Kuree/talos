@@ -694,7 +694,7 @@ public:
         continue;
       // IEEE 1800-2023 38.34: a writable VPI client may put or force any
       // value between an activation's writes and reads.
-      auto graph = design.getComputeGraphAttr();
+      auto graph = schedule::getComputeGraph(design);
       if (!graph || graph.getVpi() == schedule::ComputeVPIMode::Full)
         continue;
       auto facts = std::make_shared<const StateForwardingFacts>(design);

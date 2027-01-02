@@ -1,9 +1,25 @@
+add_mlir_library(TalosScheduleBase
+  ScheduleEnums.cpp
+  ScheduleFields.cpp
+
+  PARTIAL_SOURCES_INTENDED
+
+  DEPENDS
+  TalosScheduleEnumsIncGen
+  TalosScheduleFieldsIncGen
+
+  LINK_LIBS PUBLIC
+  MLIRIR
+)
+
 add_mlir_library(TalosScheduleIR
   ScheduleOps.cpp
   Export.cpp
   ScheduleDialect.cpp
   ScheduleAttributes.cpp
-  ScheduleFields.cpp
+
+  PARTIAL_SOURCES_INTENDED
+
   DEPENDS
   TalosScheduleOpsIncGen
   TalosScheduleFieldsIncGen
@@ -19,7 +35,9 @@ add_mlir_library(TalosScheduleIR
   TalosScheduleAttrInterfacesIncGen
   TalosSuspensionInterfacesIncGen
   LINK_LIBS PUBLIC
+  TalosScheduleBase
   TalosInterfaces
+  TalosSimulationIR
   MLIRArithDialect
   MLIRControlFlowInterfaces
   MLIRFunctionInterfaces
@@ -29,10 +47,6 @@ add_mlir_library(TalosScheduleIR
   MLIRTransformUtils
   MLIRIR
 )
-# These dialects share typed scheduling sites and native process operands.
-# Record their mutual linkage on the static archives, not on the independent
-# object-library compilation targets created by add_mlir_library.
-target_link_libraries(TalosScheduleIR PUBLIC TalosSimulationIR)
 # Ready-set verification sizes a set by the runtime's layout.
 target_include_directories(TalosScheduleIR PRIVATE
   "${PROJECT_SOURCE_DIR}/runtime/include"

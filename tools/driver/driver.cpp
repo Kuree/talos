@@ -1440,11 +1440,11 @@ static int executeCompilation(const InputArgList &args,
 
   DialectRegistry registry;
   talos::registerContextCache(registry);
-  registry
-      .insert<talos::ir::TalosDialect, talos::cov::CoverageDialect,
-              talos::dpi::DPIDialect, talos::native::NativeDialect,
-              talos::runtime::TalosRuntimeDialect,
-              talos::sim::TalosSimulationDialect, mlir::LLVM::LLVMDialect>();
+  registry.insert<
+      talos::ir::TalosDialect, talos::cov::CoverageDialect,
+      talos::dpi::DPIDialect, talos::native::NativeDialect,
+      talos::runtime::TalosRuntimeDialect, talos::schedule::ScheduleDialect,
+      talos::sim::TalosSimulationDialect, mlir::LLVM::LLVMDialect>();
   if (args.hasArg(OPT_saif_EQ, OPT_saif_input_EQ))
     registry.insert<talos::saif::SAIFDialect>();
   if (args.hasArg(OPT_upf))
@@ -1925,7 +1925,7 @@ static int executeCompilation(const InputArgList &args,
     llvm::json::Array graphs;
     for (talos::sim::SimDesignOp design :
          module->getBody()->getOps<talos::sim::SimDesignOp>()) {
-      auto graph = design.getComputeGraphAttr();
+      auto graph = talos::schedule::getComputeGraph(design);
       if (!graph) {
         emitDriverError("simulation lowering produced no compute graph");
         return 1;

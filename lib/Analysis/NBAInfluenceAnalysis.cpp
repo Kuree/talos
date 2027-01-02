@@ -3,6 +3,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationSwitches.h"
@@ -61,9 +62,10 @@ private:
 NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
                                            ArrayRef<Root> observers,
                                            bool guardedVPI) {
-  if (!design || !design.getComputeGraphAttr() ||
-      (!guardedVPI &&
-       design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off))
+  schedule::ComputeGraphAttr graph =
+      design ? schedule::getComputeGraph(design) : schedule::ComputeGraphAttr{};
+  if (!graph ||
+      (!guardedVPI && graph.getVpi() != schedule::ComputeVPIMode::Off))
     return;
   using Resource = schedule::ComputeResourceKind;
   using Effect = schedule::ComputeEffectKind;

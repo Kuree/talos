@@ -39,7 +39,7 @@ void DesignPreparation::buildDesignShell() {
   design = sim::SimDesignOp::create(
       moduleBuilder, module.getLoc(), "design",
       moduleBuilder.getI64IntegerAttr(designPrecisionFs),
-      schedule::ComputeGraphAttr{});
+      ComputeGraphAttrInterface{});
   design.getBody().push_back(new Block());
   builder.setInsertionPointToStart(&design.getBody().front());
 

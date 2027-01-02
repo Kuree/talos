@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/ManagedClassLayoutAnalysis.h"
 #include "talos/Conversion/SimulationToBytecode.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIAssertionExpressionSlots.h"
@@ -123,6 +124,7 @@ TEST(GeneratedDesignDatabase, Dump) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -1013,6 +1015,7 @@ TEST(GeneratedDesignDatabase, CompactStaticQueries) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -1256,6 +1259,7 @@ TEST(GeneratedDesignDatabase, RejectsMalformedFrozenParameterImage) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -1411,6 +1415,7 @@ TEST(GeneratedDesignDatabase, InterModPathQueries) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -1584,6 +1589,7 @@ TEST(GeneratedDesignDatabase, ScopeOwnedStatementQueries) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -1923,6 +1929,7 @@ TEST(GeneratedDesignDatabase, NetIdentityQueries) {
 
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -2172,6 +2179,7 @@ TEST(GeneratedDesignDatabase, ClassSpecializationBindings) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -2346,6 +2354,7 @@ TEST(GeneratedDesignDatabase, LiveClassObjectTypes) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -2526,6 +2535,7 @@ TEST(GeneratedDesignDatabase, ClassConstraints) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -2639,6 +2649,7 @@ encodeCompilationUnitFixture(bool writable,
   ASSERT_NE(input, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(input, &context);
@@ -4647,6 +4658,7 @@ TEST(GeneratedDesignDatabase, ClassParameters) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -4783,6 +4795,7 @@ TEST(GeneratedDesignDatabase, LiveClassMembers) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -5135,6 +5148,7 @@ TEST(GeneratedDesignDatabase, InheritedClassMembers) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -5415,6 +5429,7 @@ TEST(GeneratedDesignDatabase, ClassMemberArrays) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -5770,6 +5785,7 @@ TEST(GeneratedDesignDatabase, VirtualInterfaceActual) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -6281,6 +6297,7 @@ TEST(GeneratedDesignDatabase, BuiltinClassInheritance) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -6379,6 +6396,7 @@ TEST(GeneratedDesignDatabase, LiveBuiltinClasses) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -6724,6 +6742,7 @@ TEST(GeneratedDesignDatabase, BuiltinClassAliases) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);
@@ -6862,6 +6881,7 @@ TEST(GeneratedDesignDatabase, SourceTypeParameters) {
   ASSERT_NE(inputPath, nullptr);
   mlir::DialectRegistry registry;
   registry.insert<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
+                  talos::schedule::ScheduleDialect,
                   talos::sim::TalosSimulationDialect>();
   mlir::MLIRContext context(registry);
   auto module = mlir::parseSourceFile<mlir::ModuleOp>(inputPath, &context);

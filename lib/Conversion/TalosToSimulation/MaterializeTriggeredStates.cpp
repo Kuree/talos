@@ -26,6 +26,7 @@
 #include "LowerUnit.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1167,13 +1168,13 @@ private:
                            paths, &watches);
     if (watches.size() == 1) {
       sim::SimSuspendChangeOp::create(b, loc, watches.front(), ValueRange{},
-                                      schedule::ContinuationSiteAttr{},
+                                      ContinuationSiteAttrInterface{},
                                       sim::EventRegionAttr{}, loop);
     } else {
       SmallVector<int32_t> edges(watches.size(), 0);
       sim::SimSuspendAnyOp::create(
           b, loc, watches, b.getDenseI32ArrayAttr(edges),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
+          ContinuationSiteAttrInterface{}, sim::EventRegionAttr{}, loop);
     }
 
     if (reports)

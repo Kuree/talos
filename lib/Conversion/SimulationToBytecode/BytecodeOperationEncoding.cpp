@@ -461,7 +461,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
       return emitIntrinsicRegisters(plan, kIntrinsicClockingNBA, inputRegisters,
                                     {});
     }
-    schedule::NBASiteAttr site = op.getSiteAttr();
+    schedule::NBASiteAttr site = schedule::getNBASite(op);
     bool staticallyStaged =
         site && staticNBASites.contains(site.getId()) &&
         !isa<sim::StringType>(op.getValue().getType()) &&

@@ -3279,7 +3279,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
       op->setOperand(0, operands.front());
     } else {
       llvm::append_range(operands, continuation);
-      schedule::ContinuationSiteAttr site;
+      ContinuationSiteAttrInterface site;
       sim::EventRegionAttr resume;
       if (auto wait = dyn_cast<sim::SimSuspendAnyOp>(op)) {
         site = wait.getSiteAttr();

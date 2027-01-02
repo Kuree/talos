@@ -877,7 +877,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   sim::forEachDesignOp(module,
                        [&](sim::SimDesignOp candidate) { design = candidate; });
   schedule::ComputeGraphAttr graph =
-      design ? design.getComputeGraphAttr() : nullptr;
+      design ? schedule::getComputeGraph(design) : schedule::ComputeGraphAttr{};
   if (!graph)
     return module.emitError("static fanout plan requires a compute graph"),
            failure();
@@ -1315,7 +1315,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
                          terminator, "unsupported-wait");
       continue;
     }
-    schedule::ContinuationSiteAttr site;
+    ContinuationSiteAttrInterface site;
     if (auto suspend = dyn_cast<sim::SimSuspendChangeOp>(terminator))
       site = suspend.getSiteAttr();
     else if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(terminator))

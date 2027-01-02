@@ -383,7 +383,7 @@ struct ClockSnapshots::Impl {
       auto *parked = new Block;
       owner.getBody().push_back(parked);
       sim::SimSuspendForeverOp::create(b, loc, ValueRange{},
-                                       schedule::ContinuationSiteAttr{},
+                                       ContinuationSiteAttrInterface{},
                                        sim::EventRegionAttr{}, parked);
       b.setInsertionPointToEnd(parked);
       sim::SimReturnOp::create(b, loc, ValueRange{});

@@ -7,7 +7,7 @@
 #include "talos/Dialect/DPI/DPIAttrs.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeTypes.h"
-#include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFieldEnums.h"
 #include "talos/Dialect/Simulation/SimulationAttrs.h"
 #include "talos/Dialect/Simulation/SimulationDialect.h"

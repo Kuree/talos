@@ -832,7 +832,7 @@ bool isNegativeTimingDelayCommit(sim::SimFuncOp function) {
                    : dyn_cast<sim::SimSuspendDelayOp>(&*entryIt++);
   if (!constant || !delay || entryIt != entry.end() ||
       constant.getValue() == 0 || !delay.getTimingAttr() ||
-      delay.getTimingAttr().getKind() !=
+      schedule::getTimingSite(delay).getKind() !=
           schedule::ComputeTimingKind::Calendar ||
       delay.getResumeRegion() != sim::EventRegion::Active ||
       delay.getDelay() != constant.getResult() ||
@@ -1170,7 +1170,8 @@ static bool mayShareCalendar(ModuleOp module, sim::SimDesignOp design,
   // Where VPI can write, a generated body may have to ask the runtime before
   // an access or pass its nonblocking assignments to it (10.6.2, 38.34). Only
   // the lowering finds out, and a plan of such bodies is worse than none.
-  if (design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Full)
+  if (schedule::getComputeGraph(design).getVpi() ==
+      schedule::ComputeVPIMode::Full)
     return false;
   const MonitorWatchAnalysis monitors(functions);
   return llvm::none_of(functions, [&](sim::SimFuncOp function) {
@@ -1198,7 +1199,7 @@ static bool mayShareCalendar(ModuleOp module, sim::SimDesignOp design,
 static bool canShareCalendar(sim::SimDesignOp design,
                              ArrayRef<sim::SimFuncOp> functions,
                              const NativeAOTAnalysis &plan) {
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   llvm::StringMap<sim::SimFuncOp> actors;
   for (sim::SimFuncOp function : functions)
     actors.try_emplace(function.getSymName(), function);
@@ -1357,7 +1358,7 @@ NativeAOTAnalysis::chooseSplit(ModuleOp module) {
     else if (auto candidate = dyn_cast<sim::SimDesignOp>(operation))
       design = candidate;
   });
-  if (!design || !hasSplitCost(design.getComputeGraphAttr()) ||
+  if (!design || !hasSplitCost(schedule::getComputeGraph(design)) ||
       llvm::none_of(functions, mayNeedRuntimeWaiter) ||
       !mayShareCalendar(module, design, functions))
     return std::nullopt;
@@ -1608,7 +1609,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     return found == functionsByName.end() ? sim::SimFuncOp{} : found->second;
   };
   ComputeGraphBlockIndex graphBlocks;
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (graph.getVersion() != schedule::metadata::schemaVersion)
     rejectPlan("unsupported compute-graph version");
   if (graph.getWorkers() != 1)
@@ -2621,7 +2622,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                               "task, await, or join control is present");
       excludeBytecodeActor(operation);
     } else if (auto delay = dyn_cast<sim::SimSuspendDelayOp>(operation)) {
-      auto timing = delay.getTimingAttr();
+      auto timing = schedule::getTimingSite(delay);
       if (!timing ||
           timing.getKind() != schedule::ComputeTimingKind::Calendar) {
         result.reasons.emplace_back("dynamic deadline");

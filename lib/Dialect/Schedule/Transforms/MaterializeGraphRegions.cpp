@@ -1,6 +1,7 @@
 //===- MaterializeGraphRegions.cpp - Form coarse compute kernels ---------===//
 
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -157,7 +158,7 @@ void TalosSimMaterializeGraphRegionsPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
   ::talos::schedule::remove<schedule::metadata::computeKernels>(design);
   ::talos::schedule::remove<schedule::metadata::threeTierSchedule>(design);
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph) {
     design.emitOpError(
         "graph-region materialization requires a verified compute graph");

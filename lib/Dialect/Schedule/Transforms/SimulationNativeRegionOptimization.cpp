@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -67,7 +68,7 @@ struct RegionRoot {
 };
 
 bool isRegionLocalAccumulator(sim::SimNBAEnqueueOp enqueue) {
-  schedule::NBASiteAttr site = enqueue.getSiteAttr();
+  schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
   return site && !enqueue.getClockingOutputAttr() && !enqueue.getDelay() &&
          !site.getTiming() &&
          site.getStorage() == schedule::ComputeNBAStorageKind::RootAccumulator;
@@ -183,7 +184,7 @@ bool forwardRegionNextState(sim::SimFuncOp function,
       auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(&operation);
       if (!enqueue || !enqueue.getSiteAttr())
         continue;
-      schedule::NBASiteAttr site = enqueue.getSiteAttr();
+      schedule::NBASiteAttr site = schedule::getNBASite(enqueue);
       Value base = enqueue.getDestination();
       uint64_t low = 0;
       while (auto extract = base.getDefiningOp<sim::SimRefExtractOp>()) {

@@ -619,7 +619,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
       ++fallback;
   }
 
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph) {
     equalizeCreationOrderedRanks(design, result.entryRanks, result.blockRanks);
     rankEdgeSamplersFirst(design, result.entryRanks, result.blockRanks);

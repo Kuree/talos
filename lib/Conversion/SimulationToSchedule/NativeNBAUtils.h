@@ -57,7 +57,7 @@ inline bool isNonInvalidatingStaticNBA(
     llvm::ArrayRef<talos_rt_static_nba_root> staticNBARoots,
     const NativeStateLayout &stateLayout,
     const analysis::HandleDataflowResult &analysis) {
-  schedule::NBASiteAttr site = op.getSiteAttr();
+  schedule::NBASiteAttr site = schedule::getNBASite(op);
   std::optional<unsigned> width = nativeStateWidth(op.getValue().getType());
   if (!site || !width || *width > 64 || op.getDelay() || site.getTiming() ||
       site.getStorage() == schedule::ComputeNBAStorageKind::DynamicFrontier)

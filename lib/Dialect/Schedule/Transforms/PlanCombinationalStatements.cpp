@@ -4,9 +4,10 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/SymbolTable.h"
-#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
@@ -75,7 +76,7 @@ public:
       "Data-dependence orders planned (IEEE 1800-2023 4.3)"};
   void runOnOperation() override {
     auto design = getOperation();
-    auto graph = design.getComputeGraphAttr();
+    auto graph = schedule::getComputeGraph(design);
     if (!graph || graph.getWorkers() != 1 ||
         graph.getVpi() == schedule::ComputeVPIMode::Full)
       return;

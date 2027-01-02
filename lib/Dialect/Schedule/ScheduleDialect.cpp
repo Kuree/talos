@@ -15,7 +15,6 @@
 using namespace mlir;
 
 #include "talos/Dialect/Schedule/ScheduleDialect.cpp.inc"
-#include "talos/Dialect/Schedule/ScheduleEnums.cpp.inc"
 namespace talos::schedule {
 static FailureOr<SmallVector<uint64_t>> parseCoveragePoints(AsmParser &parser) {
   SmallVector<uint64_t> points;

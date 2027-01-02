@@ -4157,7 +4157,7 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
 } // namespace
 
 LogicalResult verifyComputeGraphBlocks(sim::SimDesignOp design) {
-  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  schedule::ComputeGraphAttr graph = schedule::getComputeGraph(design);
   if (!graph)
     return success();
   llvm::StringMap<sim::SimFuncOp> functions;
