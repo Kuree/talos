@@ -7,12 +7,14 @@
 
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Types.h"
+#include "mlir/Pass/PassOptions.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include "llvm/ADT/StringRef.h"
 
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace mlir {
 class OpPassManager;
@@ -73,46 +75,82 @@ mlir::FailureOr<DPIABIType> classifyDPIABIType(mlir::Type type,
 /// Exact scalar/vector typedef spelling used by generated DPI headers.
 llvm::StringRef getDPICTypeSpelling(const DPIABIType &type);
 
-/// Populate a module pass manager with the serial/parallel/serial lowering.
-void buildTalosToSimulationPipeline(mlir::OpPassManager &manager);
+/// Shared options for the `lower-talos-to-sim` pipeline used by both the
+/// driver and `talos-opt`.
+struct TalosToSimulationPipelineOptions
+    : mlir::PassPipelineOptions<TalosToSimulationPipelineOptions> {
+  Option<bool> upf{*this, "upf", llvm::cl::desc("elaborate UPF power intent"),
+                   llvm::cl::init(false)};
+  Option<unsigned> workers{*this, "workers",
+                           llvm::cl::desc("number of generated worker lanes"),
+                           llvm::cl::init(1)};
+  Option<std::string> vpi{
+      *this, "vpi", llvm::cl::desc("VPI visibility mode: off, read, or full"),
+      llvm::cl::init("off")};
+  Option<bool> instrumentVPIFrames{
+      *this, "instrument-vpi-frames",
+      llvm::cl::desc(
+          "enable source frame probes while bridge coverage is developed"),
+      llvm::cl::init(false)};
+  Option<unsigned> optLevel{*this, "opt-level",
+                            llvm::cl::desc("optimization level from 0 to 3"),
+                            llvm::cl::init(3)};
+  Option<bool> earlySymbolDCE{
+      *this, "early-symbol-dce",
+      llvm::cl::desc("prune unreachable prepared symbols before unit lowering"),
+      llvm::cl::init(true)};
+  Option<std::string> staticSpecialization{
+      *this, "static-specialization",
+      llvm::cl::desc("static state/NBA specialization: auto, off, or on"),
+      llvm::cl::init("auto")};
+  Option<std::string> clockedKernels{
+      *this, "clocked-kernels",
+      llvm::cl::desc("clocked kernels: off, immediate, or deferred"),
+      llvm::cl::init("deferred")};
+  Option<bool> observedKernels{
+      *this, "observed-kernels",
+      llvm::cl::desc(
+          "resume each clock edge's Observed waiters as one process"),
+      llvm::cl::init(true)};
+  Option<std::string> forwardCopies{
+      *this, "forward-copies",
+      llvm::cl::desc("substitute single-driver continuous assignments into "
+                     "their readers: on, off, or census"),
+      llvm::cl::init("on")};
+  Option<bool> evalHandoffs{
+      *this, "eval-handoffs",
+      llvm::cl::desc("give processes with Active handoffs eval bodies"),
+      llvm::cl::init(true)};
+  Option<bool> pruneVPIInventory{
+      *this, "prune-vpi-inventory",
+      llvm::cl::desc("with VPI off, erase reflection inventory only a design "
+                     "database reads"),
+      llvm::cl::init(false)};
+  Option<bool> closedModel{
+      *this, "closed-model",
+      llvm::cl::desc("authorize closed-world proofs assuming all model "
+                     "mutation is visible"),
+      llvm::cl::init(false)};
+  Option<bool> bytecode{
+      *this, "bytecode",
+      llvm::cl::desc("favor direct stores for repeated part writes"),
+      llvm::cl::init(false)};
+  Option<bool> evalSchedule{
+      *this, "eval-schedule",
+      llvm::cl::desc("target the eval schedule when choosing lowering shapes"),
+      llvm::cl::init(false)};
+};
 
-/// Populate the lowering pipeline with explicit simulation configuration.
+/// Populate a module pass manager with the serial/parallel/serial lowering.
+void buildTalosToSimulationPipeline(
+    mlir::OpPassManager &manager,
+    const TalosToSimulationPipelineOptions &options);
+void buildTalosToSimulationPipeline(mlir::OpPassManager &manager);
 void buildTalosToSimulationPipeline(mlir::OpPassManager &manager,
                                     uint32_t workers, llvm::StringRef vpiMode);
-
-/// Populate the lowering pipeline with explicit simulation and optimization
-/// configuration. `optLevel` is in the inclusive range 0 through 3.
 void buildTalosToSimulationPipeline(mlir::OpPassManager &manager,
                                     uint32_t workers, llvm::StringRef vpiMode,
                                     uint32_t optLevel);
-
-/// Populate the lowering pipeline with explicit static-state specialization.
-/// `staticSpecialization` is auto, off, or on. Auto enables the pass at O2/O3.
-/// `clockedKernels` is off, immediate, or deferred (see
-/// talos-sim-fuse-clocked-kernels); kernels form at O1 and above.
-/// `forwardCopies` is on, off, or census (see
-/// talos-sim-forward-copy-processes); it runs at O1 and above with VPI off.
-/// `enableUPF` includes power-intent elaboration, which the driver requests
-/// when given UPF. `pruneVPIInventory` erases, with VPI off, the inventory only
-/// a design database reads (see talos-sim-prune-vpi-inventory).
-/// `closedModel` authorizes source proofs that rely on all model mutation
-/// being inventoried; object and reusable IR emission must leave it false.
-/// `observedKernels` resumes the Observed waiters of each clock edge, such as
-/// concurrent assertions, as one process at O1 and above with VPI off (see
-/// talos-sim-fuse-observed-processes). `evalHandoffs` gives processes with
-/// compiler-selected Active handoffs eval bodies with VPI off (see
-/// talos-sim-materialize-compute-fusion); otherwise the runtime runs them.
-/// `bytecode` favors direct stores for repeated part writes. `evalSchedule`
-/// says that the design is expected to get the eval schedule, which only
-/// decides what is fast.
-void buildTalosToSimulationPipeline(
-    mlir::OpPassManager &manager, uint32_t workers, llvm::StringRef vpiMode,
-    uint32_t optLevel, llvm::StringRef staticSpecialization,
-    bool earlySymbolDCE = true, llvm::StringRef clockedKernels = "deferred",
-    llvm::StringRef forwardCopies = "on", bool enableUPF = false,
-    bool pruneVPIInventory = false, bool closedModel = false,
-    bool observedKernels = true, bool evalHandoffs = true,
-    bool bytecode = false, bool evalSchedule = false);
 
 /// Register the aggregate serial/parallel/serial lowering pipeline.
 void registerTalosToSimulationPipeline();

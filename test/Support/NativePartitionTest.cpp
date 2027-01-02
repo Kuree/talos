@@ -4,8 +4,10 @@
 #include "NativeModulePruning.h"
 #include "NativePartitionCost.h"
 #include "NativeSplitClusters.h"
+#include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/LLVM/FunctionRoles.h"
 
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/ExecutionEngine/ExecutionEngine.h"
 #include "llvm/ExecutionEngine/GenericValue.h"
@@ -86,8 +88,7 @@ TEST(NativeModulePruning, SymbolDCEKeepsCallbacksAndExports) {
   ASSERT_TRUE(module);
   llvm::StringSet<> exports;
   exports.insert("foreign_entry");
-  auto removed =
-      talos::driver::detail::pruneNativeExecutableSymbols(*module, exports);
+  auto removed = talos::pruneNativeExecutableSymbols(*module, exports);
   ASSERT_TRUE(mlir::succeeded(removed));
   EXPECT_EQ(removed->size(), 3u);
   EXPECT_TRUE(removed->contains("dead_a"));

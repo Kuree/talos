@@ -8,6 +8,7 @@
 #include "talos/Dialect/Native/NativeRuntimeEntries.h"
 
 #include "mlir/Transforms/DialectConversion.h"
+#include "llvm/ADT/StringSet.h"
 
 namespace llvm {
 class DataLayout;
@@ -142,6 +143,25 @@ mlir::LogicalResult addressNativeStateThroughBases(mlir::ModuleOp module);
 mlir::LogicalResult
 lowerNativeStartupLifecycle(mlir::ModuleOp module,
                             llvm::ArrayRef<std::string> startupModules);
+
+/// Rewrite flat constant LLVM array global initializers of at least 256
+/// elements into balanced constant trees when ABI alignment is preserved.
+unsigned balanceNativeGlobalInitializers(mlir::ModuleOp module,
+                                         const llvm::DataLayout &layout);
+
+/// Classify a pruned native symbol name for timing/pruning diagnostics.
+llvm::StringRef nativePrunedSymbolCategory(llvm::StringRef name);
+
+/// Print removed symbol categories and names for a pruning stage.
+void reportNativePrunedSymbols(const llvm::StringSet<> &removed,
+                               llvm::StringRef stage);
+
+/// Give SymbolDCE the closed-world visibility of a generated executable.
+/// LLVM linkage is left intact for translation and subsequent partitioning.
+mlir::FailureOr<llvm::StringSet<>>
+pruneNativeExecutableSymbols(mlir::ModuleOp module,
+                             const llvm::StringSet<> &exports,
+                             bool verifyEach = true);
 
 /// Add terminal conversion patterns after the native preparation pipeline.
 void populateSimulationCoroutineToLLVMPatterns(

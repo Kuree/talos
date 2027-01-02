@@ -1,10 +1,12 @@
 //===- NativeGlobalInitializersTest.cpp - Table layout --------------------===//
 
-#include "NativeGlobalInitializers.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Verifier.h"
+#include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/LLVMIR/LLVMToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Export.h"
+#include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/LLVMContext.h"
@@ -61,9 +63,7 @@ TEST(NativeGlobalInitializers, PreservesOffsetsPointersZerosAndLastAssignment) {
   insert(64, 999999);
   LLVM::ReturnOp::create(builder, location, value);
   llvm::DataLayout layout("e-p:64:64-i64:64-n8:16:32:64");
-  ASSERT_EQ(
-      talos::driver::detail::balanceNativeGlobalInitializers(*module, layout),
-      1u);
+  ASSERT_EQ(talos::balanceNativeGlobalInitializers(*module, layout), 1u);
   ASSERT_TRUE(succeeded(verify(*module)));
   llvm::LLVMContext llvmContext;
   auto translated = translateModuleToLLVMIR(*module, llvmContext);
@@ -135,9 +135,66 @@ TEST(NativeGlobalInitializers, PreservesArrayWithStrongerStructAlignment) {
                                         ArrayRef<int64_t>{index});
   LLVM::ReturnOp::create(builder, location, value);
   llvm::DataLayout layout("e-p:64:64-i64:64-a:64:64");
-  EXPECT_EQ(
-      talos::driver::detail::balanceNativeGlobalInitializers(*module, layout),
-      0u);
+  EXPECT_EQ(talos::balanceNativeGlobalInitializers(*module, layout), 0u);
+  EXPECT_EQ(global.getGlobalType(), array);
+  EXPECT_TRUE(succeeded(verify(*module)));
+}
+
+TEST(NativeGlobalInitializers, PassRewritesUsingModuleDataLayout) {
+  MLIRContext context;
+  context.loadDialect<LLVM::LLVMDialect>();
+  OpBuilder builder(&context);
+  auto location = builder.getUnknownLoc();
+  OwningOpRef<ModuleOp> module = ModuleOp::create(location);
+  (*module)->setAttr("llvm.data_layout",
+                     builder.getStringAttr("e-p:64:64-i64:64-n8:16:32:64"));
+  auto i64 = builder.getI64Type();
+  auto array = LLVM::LLVMArrayType::get(i64, 300);
+  builder.setInsertionPointToEnd(module->getBody());
+  auto global =
+      LLVM::GlobalOp::create(builder, location, array, true,
+                             LLVM::Linkage::Internal, "table", Attribute{}, 8);
+  Block *block = builder.createBlock(&global.getInitializerRegion());
+  builder.setInsertionPointToEnd(block);
+  Value value = LLVM::ZeroOp::create(builder, location, array);
+  Value one = LLVM::ConstantOp::create(builder, location, i64,
+                                       builder.getI64IntegerAttr(1));
+  for (int64_t index = 0; index != 300; ++index)
+    value = LLVM::InsertValueOp::create(builder, location, value, one,
+                                        ArrayRef<int64_t>{index});
+  LLVM::ReturnOp::create(builder, location, value);
+  PassManager pm(&context);
+  pm.addPass(talos::createBalanceNativeGlobalInitializersPass());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
+  EXPECT_NE(global.getGlobalType(), array);
+  EXPECT_TRUE(isa<LLVM::LLVMStructType>(global.getGlobalType()));
+  EXPECT_TRUE(succeeded(verify(*module)));
+}
+
+TEST(NativeGlobalInitializers, PassSkipsWithoutModuleDataLayout) {
+  MLIRContext context;
+  context.loadDialect<LLVM::LLVMDialect>();
+  OpBuilder builder(&context);
+  auto location = builder.getUnknownLoc();
+  OwningOpRef<ModuleOp> module = ModuleOp::create(location);
+  auto i64 = builder.getI64Type();
+  auto array = LLVM::LLVMArrayType::get(i64, 300);
+  builder.setInsertionPointToEnd(module->getBody());
+  auto global =
+      LLVM::GlobalOp::create(builder, location, array, true,
+                             LLVM::Linkage::Internal, "table", Attribute{}, 8);
+  Block *block = builder.createBlock(&global.getInitializerRegion());
+  builder.setInsertionPointToEnd(block);
+  Value value = LLVM::ZeroOp::create(builder, location, array);
+  Value one = LLVM::ConstantOp::create(builder, location, i64,
+                                       builder.getI64IntegerAttr(1));
+  for (int64_t index = 0; index != 300; ++index)
+    value = LLVM::InsertValueOp::create(builder, location, value, one,
+                                        ArrayRef<int64_t>{index});
+  LLVM::ReturnOp::create(builder, location, value);
+  PassManager pm(&context);
+  pm.addPass(talos::createBalanceNativeGlobalInitializersPass());
+  ASSERT_TRUE(succeeded(pm.run(*module)));
   EXPECT_EQ(global.getGlobalType(), array);
   EXPECT_TRUE(succeeded(verify(*module)));
 }

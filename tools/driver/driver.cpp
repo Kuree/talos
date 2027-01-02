@@ -1752,33 +1752,41 @@ static int executeCompilation(const InputArgList &args,
     talos::driver::addPassIRDump(passManager, irDump);
     talos::driver::recordPassFailure(passManager, &passFailure);
     passManager.addPass(talos::createFinalizeTalosASTPass());
-    if (emitSim || emitSchedule || native)
-      talos::buildTalosToSimulationPipeline(
-          passManager, requestedWorkers.value_or(1), vpiMode, optLevel,
-          // Eval and AOT selection need the verified static-state/NBA and
-          // superstep plans even at O0, whether the scheduler is requested
-          // explicitly or selected by the native backend's auto scheduler,
-          // which without the plans can never select eval. Other outputs
-          // follow optimization level; an explicit "off" remains
-          // authoritative.
+    if (emitSim || emitSchedule || native) {
+      talos::TalosToSimulationPipelineOptions simOptions;
+      simOptions.workers = requestedWorkers.value_or(1);
+      simOptions.vpi = vpiMode;
+      simOptions.optLevel = optLevel;
+      // Eval and AOT selection need the verified static-state/NBA and
+      // superstep plans even at O0, whether the scheduler is requested
+      // explicitly or selected by the native backend's auto scheduler,
+      // which without the plans can never select eval. Other outputs
+      // follow optimization level; an explicit "off" remains
+      // authoritative.
+      simOptions.staticSpecialization =
           staticSpecialization == "auto" &&
                   (nativeScheduler == "eval" || nativeScheduler == "aot" ||
                    (native && nativeScheduler == "auto")) &&
                   executionTier != "bytecode"
               ? "on"
-              : staticSpecialization,
-          /*earlySymbolDCE=*/true,
-          nbaQueue == "generic" ? "off" : clockedKernels, forwardCopies,
-          /*enableUPF=*/!upfPaths.empty(), /*pruneVPIInventory=*/native,
-          // Match the backend's closed executable authority, without enabling
-          // unrelated native lowering decisions early. Reusable IR/object
-          // outputs must retain their open-world host mutation contract.
-          /*closedModel=*/native && targetName == "native" && !emitObject &&
-              !emitLLVM && optLevel > 0,
-          /*observedKernels=*/observedKernels == "on",
-          /*evalHandoffs=*/activeHandoffs == "eval",
-          /*bytecode=*/executionTier == "bytecode",
-          /*evalSchedule=*/evalSchedule);
+              : staticSpecialization;
+      simOptions.earlySymbolDCE = true;
+      simOptions.clockedKernels =
+          nbaQueue == "generic" ? "off" : clockedKernels;
+      simOptions.forwardCopies = forwardCopies;
+      simOptions.upf = !upfPaths.empty();
+      simOptions.pruneVPIInventory = native;
+      // Match the backend's closed executable authority, without enabling
+      // unrelated native lowering decisions early. Reusable IR/object
+      // outputs must retain their open-world host mutation contract.
+      simOptions.closedModel = native && targetName == "native" &&
+                               !emitObject && !emitLLVM && optLevel > 0;
+      simOptions.observedKernels = observedKernels == "on";
+      simOptions.evalHandoffs = activeHandoffs == "eval";
+      simOptions.bytecode = executionTier == "bytecode";
+      simOptions.evalSchedule = evalSchedule;
+      talos::buildTalosToSimulationPipeline(passManager, simOptions);
+    }
     if (failed(passManager.run(*module)) || failed(verify(*module))) {
       reportSilentFailure();
       return 1;

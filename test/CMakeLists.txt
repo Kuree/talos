@@ -445,6 +445,7 @@ target_include_directories(TalosNativePartitionTests PRIVATE
 )
 target_link_libraries(TalosNativePartitionTests PRIVATE
   TalosNativeIR
+  TalosSimulationToLLVMCoroutine
   MLIRBuiltinToLLVMIRTranslation
   MLIRLLVMToLLVMIRTranslation
   MLIRTargetLLVMIRExport

@@ -22,7 +22,6 @@
 #include "BackendUtils.h"
 #include "NativeBackend.h"
 #include "NativeExecutionCounts.h"
-#include "NativeGlobalInitializers.h"
 #include "NativeModulePruning.h"
 #include "NativePartitionCost.h"
 #include "NativeSplitClusters.h"
@@ -1007,23 +1006,6 @@ takeNativeModulePartition(llvm::Module &module,
   return result;
 }
 
-LogicalResult addMinimalMain(ModuleOp module) {
-  if (module.lookupSymbol("main"))
-    return success();
-  OpBuilder builder(module.getContext());
-  builder.setInsertionPointToEnd(module.getBody());
-  Location location = module.getLoc();
-  mlir::Type i32 = builder.getI32Type();
-  auto main = LLVM::LLVMFuncOp::create(
-      builder, location, "main", LLVM::LLVMFunctionType::get(i32, {}, false));
-  Block *entry = main.addEntryBlock(builder);
-  builder.setInsertionPointToStart(entry);
-  mlir::Value zero = LLVM::ConstantOp::create(builder, location, i32,
-                                              builder.getI32IntegerAttr(0));
-  LLVM::ReturnOp::create(builder, location, zero);
-  return success();
-}
-
 LogicalResult
 lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
             bool bytecode, StringRef vpi, StringRef bytecodeScope,
@@ -1057,9 +1039,17 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
     native::remove<native::DebugTiming>(module);
   // Export bridges must be part of both executable representations. The
   // materializer is a no-op for ordinary designs, preserving their exact IR.
-  if (dpi::has<dpi::HasExports>(module) &&
-      failed(materializeDPIExportBridges(module)))
-    return failure();
+  if (dpi::has<dpi::HasExports>(module)) {
+    mlir::PassManager exportManager(module.getContext());
+    exportManager.enableVerifier(verifyEach);
+    if (timing)
+      exportManager.enableTiming();
+    addPassIRDump(exportManager, irDump);
+    recordPassFailure(exportManager, passFailure);
+    exportManager.addPass(createTalosSimMaterializeDPIExportsPass());
+    if (failed(exportManager.run(module)))
+      return failure();
+  }
   bool hasLanguageOverride = false;
   bool hasDriverNBA = false;
   bool hasDelayedNet = false;
@@ -1270,9 +1260,8 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
     manager.nest<talos::sim::SimDesignOp>().addPass(
         createTalosSimPlanNativePartitionsPass());
   buildSimulationToLLVMCoroutinePipeline(manager, true, true, rankStrategy);
-  if (failed(manager.run(module)))
-    return failure();
-  return addMinimalMain(module);
+  manager.addPass(createAddMinimalNativeMainPass());
+  return manager.run(module);
 }
 
 // Lower the live-context query after partition sizing. Its expansion should
@@ -1804,42 +1793,43 @@ LogicalResult emitTargetOutput(ModuleOp module,
     if (dpi::has<dpi::Export>(function))
       nativeExports.insert(function.getSymName());
   }
-  if (pruneModel) {
-    // The manifest is an ownership inventory, not a set of live entry points.
-    // It has been read above; retain only surviving members in the C++ plan.
-    native::remove<native::PhysicalPartitionManifest>(module);
-    auto removed = detail::pruneNativeExecutableSymbols(module, nativeExports,
-                                                        options.verifyEach);
-    if (failed(removed))
-      return failure();
-    prunePartitionInventory(*removed);
-    if (options.timing) {
-      errs() << "talos native pruning: MLIR symbols removed=" << removed->size()
-             << '\n';
-      detail::reportNativePrunedSymbols(*removed, "MLIR");
-    }
-    markBackendTiming("MLIR symbol dead-code elimination");
-  }
-  if (failed(materializeDeferredRuntimeByteGlobals(module)))
-    return failure();
-  markBackendTiming("runtime byte-global materialization");
-  if (pruneModel) {
-    unsigned changed = detail::balanceNativeGlobalInitializers(
-        module, targetMachine->createDataLayout());
+  {
+    mlir::PassManager postLowerManager(module.getContext());
+    postLowerManager.enableVerifier(options.verifyEach);
     if (options.timing)
-      errs() << "talos native balanced global initializers: " << changed
-             << '\n';
-    markBackendTiming("global initializer balancing");
+      postLowerManager.enableTiming();
+    addPassIRDump(postLowerManager, options.irDump);
+    recordPassFailure(postLowerManager, options.passFailure);
+    if (pruneModel)
+      postLowerManager.addPass(createPruneNativeExecutableSymbolsPass());
+    postLowerManager.addPass(createMaterializeRuntimeByteGlobalsPass());
+    if (pruneModel)
+      postLowerManager.addPass(createBalanceNativeGlobalInitializersPass());
+    postLowerManager.addPass(createAddressNativeStateThroughBasesPass());
+    LowerNativeStartupLifecyclePassOptions startupOptions;
+    for (const SharedLibraryInput &input : options.sharedLibraryInputs)
+      if (input.hasVPIStartup)
+        startupOptions.startupModules.push_back(input.loaderName);
+    postLowerManager.addPass(
+        createLowerNativeStartupLifecyclePass(std::move(startupOptions)));
+    if (failed(postLowerManager.run(module)))
+      return failure();
   }
-  if (failed(addressNativeStateThroughBases(module)))
-    return failure();
-  SmallVector<std::string> startupModules;
-  for (const SharedLibraryInput &input : options.sharedLibraryInputs)
-    if (input.hasVPIStartup)
-      startupModules.push_back(input.loaderName);
-  if (failed(lowerNativeStartupLifecycle(module, startupModules)))
-    return failure();
-  markBackendTiming("startup lifecycle lowering");
+  if (pruneModel && nativePartitionPlan) {
+    llvm::StringSet<> surviving;
+    for (Operation &operation : module.getBody()->getOperations())
+      if (auto symbol = dyn_cast<SymbolOpInterface>(&operation))
+        surviving.insert(symbol.getName());
+    for (NativePartition &partition : nativePartitionPlan->partitions) {
+      llvm::erase_if(partition.members, [&](const std::string &name) {
+        return !surviving.contains(name);
+      });
+      llvm::erase_if(partition.exports, [&](const std::string &name) {
+        return !surviving.contains(name);
+      });
+    }
+  }
+  markBackendTiming("MLIR post-lowering passes");
   auto llvmContext = std::make_unique<llvm::LLVMContext>();
   std::unique_ptr<llvm::Module> llvmModule =
       translateModuleToLLVMIR(module, *llvmContext, "talos");
@@ -1890,7 +1880,7 @@ LogicalResult emitTargetOutput(ModuleOp module,
     if (options.timing) {
       errs() << "talos native pruning: LLVM symbols removed=" << removed.size()
              << '\n';
-      detail::reportNativePrunedSymbols(removed, "LLVM");
+      talos::reportNativePrunedSymbols(removed, "LLVM");
     }
     markBackendTiming("generated model dead-code elimination");
   }

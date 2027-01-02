@@ -596,52 +596,6 @@ struct TalosSimPruneUnusedInitializationBindingsPass
   }
 };
 
-struct TalosToSimulationPipelineOptions
-    : PassPipelineOptions<TalosToSimulationPipelineOptions> {
-  Option<bool> upf{*this, "upf", llvm::cl::desc("elaborate UPF power intent"),
-                   llvm::cl::init(false)};
-  Option<unsigned> workers{*this, "workers",
-                           llvm::cl::desc("number of generated worker lanes"),
-                           llvm::cl::init(1)};
-  Option<std::string> vpi{
-      *this, "vpi", llvm::cl::desc("VPI visibility mode: off, read, or full"),
-      llvm::cl::init("off")};
-  Option<bool> instrumentVPIFrames{
-      *this, "instrument-vpi-frames",
-      llvm::cl::desc(
-          "enable source frame probes while bridge coverage is developed"),
-      llvm::cl::init(false)};
-  Option<unsigned> optLevel{*this, "opt-level",
-                            llvm::cl::desc("optimization level from 0 to 3"),
-                            llvm::cl::init(3)};
-  Option<bool> earlySymbolDCE{
-      *this, "early-symbol-dce",
-      llvm::cl::desc("prune unreachable prepared symbols before unit lowering"),
-      llvm::cl::init(true)};
-  Option<std::string> staticSpecialization{
-      *this, "static-specialization",
-      llvm::cl::desc("static state/NBA specialization: auto, off, or on"),
-      llvm::cl::init("auto")};
-  Option<std::string> clockedKernels{
-      *this, "clocked-kernels",
-      llvm::cl::desc("clocked kernels: off, immediate, or deferred"),
-      llvm::cl::init("deferred")};
-  Option<bool> observedKernels{
-      *this, "observed-kernels",
-      llvm::cl::desc(
-          "resume each clock edge's Observed waiters as one process"),
-      llvm::cl::init(true)};
-  Option<std::string> forwardCopies{
-      *this, "forward-copies",
-      llvm::cl::desc("substitute single-driver continuous assignments into "
-                     "their readers: on, off, or census"),
-      llvm::cl::init("on")};
-  Option<bool> evalHandoffs{
-      *this, "eval-handoffs",
-      llvm::cl::desc("give processes with Active handoffs eval bodies"),
-      llvm::cl::init(true)};
-};
-
 /// The executable boundary is defined by the operations that may remain, not
 /// merely by their dialect. In particular, BuiltinDialect also owns temporary
 /// conversion operations that are not executable simulation IR.
@@ -1460,30 +1414,38 @@ static void buildTalosToSimulationPipelineImpl(
 }
 
 void buildTalosToSimulationPipeline(
-    OpPassManager &manager, uint32_t workers, StringRef vpiMode,
-    uint32_t optLevel, StringRef staticSpecialization, bool earlySymbolDCE,
-    StringRef clockedKernels, StringRef forwardCopies, bool enableUPF,
-    bool pruneVPIInventory, bool closedModel, bool observedKernels,
-    bool evalHandoffs, bool bytecode, bool evalSchedule) {
+    OpPassManager &manager, const TalosToSimulationPipelineOptions &options) {
   buildTalosToSimulationPipelineImpl(
-      manager, workers, vpiMode, optLevel, staticSpecialization, earlySymbolDCE,
-      clockedKernels, false, forwardCopies, enableUPF, pruneVPIInventory,
-      closedModel, observedKernels, evalHandoffs, bytecode, evalSchedule);
+      manager, options.workers.getValue(), options.vpi.getValue(),
+      options.optLevel.getValue(), options.staticSpecialization.getValue(),
+      options.earlySymbolDCE.getValue(), options.clockedKernels.getValue(),
+      options.instrumentVPIFrames.getValue(), options.forwardCopies.getValue(),
+      options.upf.getValue(), options.pruneVPIInventory.getValue(),
+      options.closedModel.getValue(), options.observedKernels.getValue(),
+      options.evalHandoffs.getValue(), options.bytecode.getValue(),
+      options.evalSchedule.getValue());
 }
 
 void buildTalosToSimulationPipeline(OpPassManager &manager) {
-  buildTalosToSimulationPipeline(manager, 1, "off", 3, "auto", true);
+  TalosToSimulationPipelineOptions options;
+  buildTalosToSimulationPipeline(manager, options);
 }
 
 void buildTalosToSimulationPipeline(OpPassManager &manager, uint32_t workers,
                                     StringRef vpiMode) {
-  buildTalosToSimulationPipeline(manager, workers, vpiMode, 3, "auto", true);
+  TalosToSimulationPipelineOptions options;
+  options.workers = workers;
+  options.vpi = vpiMode.str();
+  buildTalosToSimulationPipeline(manager, options);
 }
 
 void buildTalosToSimulationPipeline(OpPassManager &manager, uint32_t workers,
                                     StringRef vpiMode, uint32_t optLevel) {
-  buildTalosToSimulationPipeline(manager, workers, vpiMode, optLevel, "auto",
-                                 true);
+  TalosToSimulationPipelineOptions options;
+  options.workers = workers;
+  options.vpi = vpiMode.str();
+  options.optLevel = optLevel;
+  buildTalosToSimulationPipeline(manager, options);
 }
 
 void registerTalosToSimulationPipeline() {
@@ -1492,17 +1454,7 @@ void registerTalosToSimulationPipeline() {
       "Lower elaborated talos.sv semantic IR to isolated simulation SSA",
       [](OpPassManager &manager,
          const TalosToSimulationPipelineOptions &options) {
-        buildTalosToSimulationPipelineImpl(
-            manager, options.workers.getValue(), options.vpi.getValue(),
-            options.optLevel.getValue(),
-            options.staticSpecialization.getValue(),
-            options.earlySymbolDCE.getValue(),
-            options.clockedKernels.getValue(),
-            options.instrumentVPIFrames.getValue(),
-            options.forwardCopies.getValue(), options.upf.getValue(),
-            /*pruneVPIInventory=*/false, /*closedModel=*/false,
-            options.observedKernels.getValue(), options.evalHandoffs.getValue(),
-            /*bytecode=*/false, /*evalSchedule=*/false);
+        buildTalosToSimulationPipeline(manager, options);
       });
 }
 

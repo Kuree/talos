@@ -5,11 +5,13 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Conversion/Passes.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
@@ -2129,5 +2131,50 @@ lowerNativeStartupLifecycle(ModuleOp module,
   start.erase();
   return success();
 }
+
+#define GEN_PASS_DEF_ADDMINIMALNATIVEMAINPASS
+#define GEN_PASS_DEF_LOWERNATIVESTARTUPLIFECYCLEPASS
+#include "talos/Conversion/Passes.h.inc"
+
+namespace {
+
+class AddMinimalNativeMainPass final
+    : public impl::AddMinimalNativeMainPassBase<AddMinimalNativeMainPass> {
+public:
+  using Base::Base;
+
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    if (module.lookupSymbol("main")) {
+      markAllAnalysesPreserved();
+      return;
+    }
+    OpBuilder builder(module.getContext());
+    builder.setInsertionPointToEnd(module.getBody());
+    Location location = module.getLoc();
+    Type i32 = builder.getI32Type();
+    auto main = LLVM::LLVMFuncOp::create(
+        builder, location, "main", LLVM::LLVMFunctionType::get(i32, {}, false));
+    Block *entry = main.addEntryBlock(builder);
+    builder.setInsertionPointToStart(entry);
+    Value zero = LLVM::ConstantOp::create(builder, location, i32,
+                                          builder.getI32IntegerAttr(0));
+    LLVM::ReturnOp::create(builder, location, zero);
+  }
+};
+
+class LowerNativeStartupLifecyclePass final
+    : public impl::LowerNativeStartupLifecyclePassBase<
+          LowerNativeStartupLifecyclePass> {
+public:
+  using Base::Base;
+
+  void runOnOperation() override {
+    if (failed(lowerNativeStartupLifecycle(getOperation(), startupModules)))
+      signalPassFailure();
+  }
+};
+
+} // namespace
 
 } // namespace talos

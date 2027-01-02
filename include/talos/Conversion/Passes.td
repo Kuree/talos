@@ -1322,4 +1322,60 @@ def PublishNativeFunctionProofsPass
   ];
 }
 
+def AddMinimalNativeMainPass
+    : Pass<"add-minimal-native-main", "mlir::ModuleOp"> {
+  let summary = "Add a trivial LLVM main function when none is defined";
+  let description = [{
+    Appends an `llvm.func @main() -> i32` returning zero when the module does
+    not already define `main`, allowing empty or declaration-only designs to
+    link as executables.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
+def PruneNativeExecutableSymbolsPass
+    : Pass<"prune-native-executable-symbols", "mlir::ModuleOp"> {
+  let summary = "Eliminate unreachable LLVM symbols in a closed executable module";
+  let description = [{
+    Marks defined top-level LLVM functions and globals other than `main`, DPI
+    exports, and explicitly listed export names private, drops the physical
+    partition manifest attribute, and erases unreachable definitions.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+  let options = [
+    ListOption<"exports", "exports", "std::string",
+               "Additional top-level symbol names to retain">
+  ];
+}
+
+def BalanceNativeGlobalInitializersPass
+    : Pass<"balance-native-global-initializers", "mlir::ModuleOp"> {
+  let summary = "Rewrite large flat LLVM array global initializers as balanced trees";
+  let description = [{
+    Replaces flat `llvm.insertvalue` chains of at least 256 elements in
+    internal or private constant `llvm.mlir.global` arrays with balanced trees
+    of arrays and structs that preserve ABI layout and alignment.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect"];
+}
+
+def LowerNativeStartupLifecyclePass
+    : Pass<"lower-native-startup-lifecycle", "mlir::ModuleOp"> {
+  let summary = "Lower scheduler startup and VPI lifecycle ops to runtime calls";
+  let description = [{
+    Expands `schedule.lifecycle.start`, `schedule.lifecycle.finish`, and
+    `schedule.lifecycle.shutdown` in `main` into runtime state-plane bindings,
+    initial driver resolution, and VPI startup/shutdown calls.
+  }];
+  let dependentDialects = [
+    "mlir::LLVM::LLVMDialect",
+    "talos::schedule::ScheduleDialect",
+    "talos::native::NativeDialect"
+  ];
+  let options = [
+    ListOption<"startupModules", "startup-modules", "std::string",
+               "VPI startup shared-library names in load order">
+  ];
+}
+
 #endif // TALOS_CONVERSION_PASSES_TD

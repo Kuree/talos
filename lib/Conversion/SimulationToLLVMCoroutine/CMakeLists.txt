@@ -1,7 +1,9 @@
 add_mlir_library(TalosSimulationToLLVMCoroutine
   NativeFunctionCleanup.cpp
   NativeGCLaneReuse.cpp
+  NativeGlobalInitializers.cpp
   NativeHandleChain.cpp
+  NativeModulePruning.cpp
   NativeRankPlanning.cpp
   NativePipeline.cpp
   NativeRuntimeCalls.cpp
