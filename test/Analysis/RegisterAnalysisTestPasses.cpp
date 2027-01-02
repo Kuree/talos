@@ -9,9 +9,14 @@ void registerAllAnalysisTestPasses() {
   registerActivationMemoryAnalysisTestPass();
   registerActivationPhaseAnalysisTestPass();
   registerActivationSupportAnalysisTestPass();
+  registerBoundedLoopAnalysisTestPass();
   registerBytecodeImageTestPass();
+  registerClockedGuardArmAnalysisTestPass();
   registerClockInferenceAnalysisTestPass();
+  registerContributionMirrorAnalysisTestPass();
   registerDPIEffectAnalysisTestPass();
+  registerEvaluationStorageAnalysisTestPass();
+  registerGuardedCoverTestPass();
   registerVPIGateExposureAnalysisTestPass();
   registerClassDispatchAnalysisTestPass();
   registerNativeMethodEligibilityAnalysisTestPass();
@@ -25,6 +30,11 @@ void registerAllAnalysisTestPasses() {
   registerSteadyUnknownAnalysisTestPass();
   registerNativeAOTAnalysisTestPass();
   registerNativeWordAnalysisTestPass();
+  registerNetConnectivityAnalysisTestPass();
+  registerObserverWriteAnalysisTestPass();
+  registerPostponedChangeAnalysisTestPass();
+  registerPrivateStorageAnalysisTestPass();
+  registerReferenceWriteAnalysisTestPass();
   registerMonitorWatchTestPass();
   registerWaiterLoadTestPass();
   registerNativeSizeCensusTestPass();
@@ -32,6 +42,7 @@ void registerAllAnalysisTestPasses() {
   registerProcessWriteAnalysisTestPass();
   registerRandomProgramTestPass();
   registerRedundantWakeupAnalysisTestPass();
+  registerSimulationCopyProcessAnalysisTestPass();
   registerSimulationEffectAnalysisTestPass();
   registerSimulationProcessFrameAnalysisTestPass();
   registerSimulationScheduleAnalysisTestPass();
@@ -45,6 +56,7 @@ void registerAllAnalysisTestPasses() {
   registerStorageWriteAnalysisTestPass();
   registerTaskActivationAnalysisTestPass();
   registerThreadObservationAnalysisTestPass();
+  registerWaitCoverageTestPass();
   registerWaitStabilityAnalysisTestPass();
   registerModuleTestPasses();
   registerNativeBackendTestPipeline();

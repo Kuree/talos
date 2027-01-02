@@ -3,10 +3,15 @@ add_mlir_library(TalosAnalysisTestPasses
   ActivationMemoryAnalysisTestPass.cpp
   ActivationPhaseAnalysisTestPass.cpp
   ActivationSupportAnalysisTestPass.cpp
+  BoundedLoopAnalysisTestPass.cpp
   BytecodeImageTestPass.cpp
   BytecodeBootstrapTestPass.cpp
+  ClockedGuardArmAnalysisTestPass.cpp
   ClockInferenceAnalysisTestPass.cpp
+  ContributionMirrorAnalysisTestPass.cpp
   DPIEffectAnalysisTestPass.cpp
+  EvaluationStorageAnalysisTestPass.cpp
+  GuardedCoverTestPass.cpp
   ClassDispatchAnalysisTestPass.cpp
   CombinationalDependencyAnalysisTestPass.cpp
   CoverageSchemaTestPass.cpp
@@ -17,6 +22,11 @@ add_mlir_library(TalosAnalysisTestPasses
   SteadyUnknownAnalysisTestPass.cpp
   NativeAOTAnalysisTestPass.cpp
   NativeWordAnalysisTestPass.cpp
+  NetConnectivityAnalysisTestPass.cpp
+  ObserverWriteAnalysisTestPass.cpp
+  PostponedChangeAnalysisTestPass.cpp
+  PrivateStorageAnalysisTestPass.cpp
+  ReferenceWriteAnalysisTestPass.cpp
   MonitorWatchTestPass.cpp
   WaiterLoadTestPass.cpp
   NativeMethodEligibilityAnalysisTestPass.cpp
@@ -26,6 +36,7 @@ add_mlir_library(TalosAnalysisTestPasses
   RandomProgramTestPass.cpp
   RedundantWakeupAnalysisTestPass.cpp
   RegisterAnalysisTestPasses.cpp
+  SimulationCopyProcessAnalysisTestPass.cpp
   SimulationEffectAnalysisTestPass.cpp
   SimulationProcessFrameAnalysisTestPass.cpp
   SimulationScheduleAnalysisTestPass.cpp
@@ -39,6 +50,7 @@ add_mlir_library(TalosAnalysisTestPasses
   StorageWriteAnalysisTestPass.cpp
   TaskActivationAnalysisTestPass.cpp
   ThreadObservationAnalysisTestPass.cpp
+  WaitCoverageTestPass.cpp
   WaitStabilityAnalysisTestPass.cpp
   ModuleTestPasses.cpp
   NativeBackendTestPipeline.cpp
