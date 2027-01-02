@@ -120,7 +120,9 @@ class TalosSymbolASTNodeOp<string mnemonic, list<Trait> traits = [],
           // private compiler path components make the two differ
           // (ClassPath.h). User-visible output prints this spelling.
           OptionalAttr<StrAttr>:$display_hierarchical_name,
-          OptionalAttr<TypeAttr>:$semantic_type
+          OptionalAttr<TypeAttr>:$semantic_type,
+          OptionalAttr<TypeArrayAttr>:$declared_selection_types,
+          OptionalAttr<DenseBoolArrayAttr>:$declared_selection_signedness
         ), symbolArgs)> {
   let assemblyFormat = "$sym_name prop-dict attr-dict-with-keyword $body";
 }
@@ -352,8 +354,14 @@ class TalosCheckerInstanceASTNodeOp<string mnemonic>
         DenseI64ArrayAttr:$connection_has_actual,
         DenseI64ArrayAttr:$connection_has_output_initial,
         DenseI64ArrayAttr:$connection_attribute_counts,
-        BoolAttr:$is_procedural
-      ), [TalosVerifyCheckerInstanceMetadata]>;
+        BoolAttr:$is_procedural,
+        OptionalAttr<BoolAttr>:$is_from_bind,
+        OptionalAttr<BoolAttr>:$is_below_bind,
+        OptionalAttr<BoolAttr>:$is_bind_target,
+        OptionalAttr<StrAttr>:$selected_cell
+      ), [TalosVerifyCheckerInstanceMetadata]> {
+  let hasVerifier = 1;
+}
 
 class TalosCheckerInstanceBodyASTNodeOp<string mnemonic>
     : TalosSymbolTableASTNodeOp<mnemonic, (ins
@@ -407,8 +415,19 @@ class TalosInstanceASTNodeOp<string mnemonic>
         OptionalAttr<SymbolRefAttr>:$referenced_symbol,
         OptionalAttr<StrAttr>:$referenced_path,
         OptionalAttr<BoolAttr>:$is_uninstantiated,
-        OptionalAttr<BoolAttr>:$is_virtual_interface_type_instance
-      )>;
+        OptionalAttr<BoolAttr>:$is_virtual_interface_type_instance,
+        OptionalAttr<BoolAttr>:$is_from_bind,
+        OptionalAttr<BoolAttr>:$is_below_bind,
+        OptionalAttr<BoolAttr>:$is_bind_target,
+        OptionalAttr<StrAttr>:$selected_cell,
+        OptionalAttr<StrAttr>:$configuration,
+        OptionalAttr<StrAttr>:$configuration_root,
+        OptionalAttr<StrArrayAttr>:$configuration_liblist,
+        OptionalAttr<StrAttr>:$configuration_rule_kind,
+        OptionalAttr<TypeAttr>:$configuration_rule_source_range
+      )> {
+  let hasVerifier = 1;
+}
 
 def SVPortConnectionOp : Op<TalosDialect, "sv.port.connection", [
     NoTerminator, TalosSemanticASTNode

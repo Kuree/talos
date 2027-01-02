@@ -18,6 +18,7 @@ llvm_update_compile_flags(talos-opt)
 target_link_libraries(talos-opt
   PRIVATE
     TalosIR
+    TalosDialectTransforms
     TalosRuntimeIR
     TalosSDFIR
     TalosSAIFIR

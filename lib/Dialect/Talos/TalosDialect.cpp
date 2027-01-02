@@ -91,8 +91,11 @@ IntegralType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 }
 
 LogicalResult
-ErrorType::verify(llvm::function_ref<InFlightDiagnostic()> emitError, bool) {
-  return emitError() << "error recovery type cannot appear in valid Talos IR";
+ErrorType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
+                  bool invalid) {
+  if (invalid)
+    return emitError() << "error recovery type cannot appear in valid Talos IR";
+  return success();
 }
 
 LogicalResult
@@ -1247,6 +1250,93 @@ LogicalResult LogicFromBitsOp::verify() {
     return emitOpError() << "input width " << inputWidth
                          << " does not match result width " << resultWidth;
   return success();
+}
+
+static LogicalResult verifyBindingProvenance(Operation *op, BoolAttr isFromBind,
+                                             BoolAttr isBelowBind,
+                                             BoolAttr isBindTarget,
+                                             StringAttr selectedCell,
+                                             bool hasConfiguration = false) {
+  auto requireTrue = [&](BoolAttr value, StringRef name) -> LogicalResult {
+    if (value && !value.getValue())
+      return op->emitOpError() << name << " must be true when present";
+    return success();
+  };
+  if (failed(requireTrue(isFromBind, "is_from_bind")) ||
+      failed(requireTrue(isBelowBind, "is_below_bind")) ||
+      failed(requireTrue(isBindTarget, "is_bind_target")))
+    return failure();
+  unsigned provenanceCount = static_cast<bool>(isFromBind) +
+                             static_cast<bool>(isBelowBind) +
+                             static_cast<bool>(isBindTarget);
+  if (provenanceCount > 1)
+    return op->emitOpError()
+           << "bind provenance flags must be mutually exclusive";
+
+  bool hasBindProvenance = provenanceCount != 0;
+  if ((hasBindProvenance || hasConfiguration) !=
+      static_cast<bool>(selectedCell))
+    return op->emitOpError()
+           << "requires selected_cell exactly for bind or configuration "
+              "provenance";
+  if (selectedCell && selectedCell.getValue().empty())
+    return op->emitOpError() << "selected_cell must be nonempty";
+  return success();
+}
+
+LogicalResult SVInstanceSymbolOp::verify() {
+  std::optional<StringRef> configuration = getConfiguration();
+  std::optional<StringRef> configurationRoot = getConfigurationRoot();
+  ArrayAttr configurationLiblist = getConfigurationLiblistAttr();
+  std::optional<StringRef> ruleKind = getConfigurationRuleKind();
+  TypeAttr ruleRange = getConfigurationRuleSourceRangeAttr();
+
+  bool hasConfiguration = configuration.has_value();
+  if (failed(verifyBindingProvenance(
+          *this, getIsFromBindAttr(), getIsBelowBindAttr(),
+          getIsBindTargetAttr(), getSelectedCellAttr(), hasConfiguration)))
+    return failure();
+
+  bool hasRoot = configurationRoot.has_value();
+  bool hasLiblist = static_cast<bool>(configurationLiblist);
+  if (hasConfiguration != hasRoot || hasConfiguration != hasLiblist)
+    return emitOpError() << "requires configuration, configuration_root, and "
+                            "configuration_liblist together";
+  if (hasConfiguration && configuration->empty())
+    return emitOpError() << "configuration must be nonempty";
+  if (hasRoot && configurationRoot->empty())
+    return emitOpError() << "configuration_root must be nonempty";
+  if (hasLiblist)
+    for (Attribute library : configurationLiblist)
+      if (auto name = dyn_cast<StringAttr>(library);
+          name && name.getValue().empty())
+        return emitOpError()
+               << "configuration_liblist entries must be nonempty";
+
+  bool hasRuleKind = ruleKind.has_value();
+  bool hasRuleRange = static_cast<bool>(ruleRange);
+  if (hasRuleKind != hasRuleRange)
+    return emitOpError()
+           << "requires configuration rule kind and source range together";
+  if (hasRuleKind) {
+    if (!hasConfiguration)
+      return emitOpError()
+             << "configuration rule metadata requires a configuration";
+    StringRef kind = *ruleKind;
+    if (kind != "cell" && kind != "instance")
+      return emitOpError() << "has invalid configuration rule kind '" << kind
+                           << "'";
+    if (!isa<SourceRangeType>(ruleRange.getValue()))
+      return emitOpError()
+             << "configuration rule source range must be !talos.source_range";
+  }
+  return success();
+}
+
+LogicalResult SVCheckerInstanceSymbolOp::verify() {
+  return verifyBindingProvenance(*this, getIsFromBindAttr(),
+                                 getIsBelowBindAttr(), getIsBindTargetAttr(),
+                                 getSelectedCellAttr());
 }
 
 LogicalResult LogicToBitsOp::verify() {

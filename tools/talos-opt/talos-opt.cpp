@@ -16,6 +16,7 @@
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Dialect/Slang/SlangDialect.h"
 #include "talos/Dialect/Talos/TalosDialect.h"
+#include "talos/Dialect/Talos/Transforms/Passes.h"
 #include "talos/Dialect/UPF/UPFDialect.h"
 #include "talos/Transforms/Passes.h"
 
@@ -43,6 +44,7 @@ int main(int argc, char **argv) {
   mlir::registerPass(
       [] { return talos::createPrepareUPFSnapshotPublicationsPass(); });
   talos::registerTalosConversionPasses();
+  talos::registerTalosDialectPasses();
   talos::registerRuntimeToLLVMPipeline();
   talos::registerSimulationToLLVMCoroutinePipeline();
   talos::registerTalosSimulationPasses();

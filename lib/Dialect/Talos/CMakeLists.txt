@@ -19,3 +19,5 @@ add_mlir_library(TalosIR
   MLIRIR
   MLIRSideEffectInterfaces
 )
+
+add_subdirectory(Transforms)

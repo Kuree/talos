@@ -40,3 +40,5 @@ mlir_tablegen(TalosDialect.h.inc -gen-dialect-decls
 mlir_tablegen(TalosDialect.cpp.inc -gen-dialect-defs
               -dialect=talos)
 add_public_tablegen_target(TalosDialectIncGen)
+
+add_subdirectory(Transforms)
