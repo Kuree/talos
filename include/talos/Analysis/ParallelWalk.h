@@ -9,10 +9,9 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Threading.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/SaveAndRestore.h"
-#include "llvm/Support/Threading.h"
+#include "llvm/Support/ThreadPool.h"
 
 #include <algorithm>
 #include <atomic>
@@ -24,17 +23,13 @@ namespace talos::analysis {
 namespace detail {
 inline thread_local unsigned parallelWalkDepth = 0;
 
-/// Whether the calling thread is a worker of LLVM's thread pool.
-/// StdThreadPool names its workers "llvm-worker-<N>" before dispatching tasks,
-/// so caching the prefix test avoids repeated thread-name syscalls.
-inline bool isLLVMWorkerThread() {
-  static thread_local std::optional<bool> cached;
-  if (!cached) {
-    llvm::SmallString<32> name;
-    llvm::get_thread_name(name);
-    cached = llvm::StringRef(name).starts_with("llvm-worker-");
-  }
-  return *cached;
+/// Whether the calling thread is a worker of `context`'s thread pool.
+/// Every Talos MLIRContext uses llvm::DefaultThreadPool (its built-in pool or
+/// the driver's shared pool). Querying isWorkerThread() directly avoids
+/// platform-specific thread-name APIs, which are best-effort on Windows.
+inline bool isContextWorkerThread(mlir::MLIRContext *context) {
+  return static_cast<const llvm::DefaultThreadPool &>(context->getThreadPool())
+      .isWorkerThread();
 }
 } // namespace detail
 
@@ -64,9 +59,10 @@ inline constexpr size_t kParallelWalkMinChildren = 128;
 /// Analyses also run inside per-function workers, where a nested task group
 /// would contend with the pool; there the walk stays serial.
 inline bool walksConcurrently(mlir::Operation *root, size_t children) {
+  mlir::MLIRContext *context = root->getContext();
   return children >= kParallelWalkMinChildren &&
-         root->getContext()->isMultithreadingEnabled() &&
-         detail::parallelWalkDepth == 0 && !detail::isLLVMWorkerThread() &&
+         context->isMultithreadingEnabled() && detail::parallelWalkDepth == 0 &&
+         !detail::isContextWorkerThread(context) &&
          root->hasTrait<mlir::OpTrait::SymbolTable>();
 }
 
