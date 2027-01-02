@@ -5,6 +5,7 @@
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
+#include "mlir/Pass/AnalysisManager.h"
 #include "llvm/ADT/StringMap.h"
 
 #include <cstddef>
@@ -19,6 +20,10 @@ namespace talos::analysis {
 class ClassDispatchAnalysis {
 public:
   explicit ClassDispatchAnalysis(sim::SimDesignOp design);
+
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<ClassDispatchAnalysis>();
+  }
 
   sim::SimClassDeclOp lookup(llvm::StringRef name) const;
   sim::SimClassDeclOp lookup(sim::ClassHandleType type) const;

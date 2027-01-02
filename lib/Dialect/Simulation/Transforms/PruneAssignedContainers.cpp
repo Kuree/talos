@@ -1,6 +1,7 @@
 //===- PruneAssignedContainers.cpp - Copies that need no comparison -------===//
 
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -149,8 +150,10 @@ public:
       }
     });
 
-    if (copies.empty())
+    if (copies.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
 
     // An unknown watch can observe any location of its kind. Design storage
     // and class properties live in disjoint address spaces, so a watch on one
@@ -346,6 +349,7 @@ public:
           load->use_empty())
         load->erase();
     }
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 };
 } // namespace

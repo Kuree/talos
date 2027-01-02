@@ -2,6 +2,7 @@
 #define TALOS_ANALYSIS_THREADOBSERVATIONANALYSIS_H
 
 #include "mlir/IR/Operation.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "llvm/ADT/DenseMap.h"
 
 namespace talos::sim {
@@ -20,6 +21,9 @@ namespace talos::analysis {
 class ThreadObservationAnalysis {
 public:
   explicit ThreadObservationAnalysis(mlir::Operation *root);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<ThreadObservationAnalysis>();
+  }
   /// Whether `function` (a simulation or LLVM function under the root) may
   /// observe its executing thread. Functions outside the root are assumed to.
   bool observes(mlir::Operation *function) const;

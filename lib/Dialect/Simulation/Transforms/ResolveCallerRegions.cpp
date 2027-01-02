@@ -241,8 +241,10 @@ class TalosSimResolveCallerRegionsPass final
       schedule::remove<schedule::Field::InheritHome>(fn);
       reactiveCopies[fn.getSymNameAttr()] = copy;
     }
-    if (reactiveCopies.empty())
+    if (reactiveCopies.empty()) {
+      markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
       return;
+    }
     for (auto fn : getOperation().getOps<sim::SimFuncOp>()) {
       if (fn.getHomeRegion() != sim::EventRegion::Reactive)
         continue;
@@ -258,6 +260,7 @@ class TalosSimResolveCallerRegionsPass final
         }
       });
     }
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 };
 } // namespace

@@ -1,10 +1,10 @@
-//===- ManagedCollectionAnalysis.h - Managed heap collection points -*- C++
-//-*-===//
+//===- ManagedCollectionAnalysis.h - Managed heap GC points -----*- C++ -*-===//
 
 #ifndef TALOS_ANALYSIS_MANAGEDCOLLECTIONANALYSIS_H
 #define TALOS_ANALYSIS_MANAGEDCOLLECTIONANALYSIS_H
 
 #include "mlir/IR/Operation.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -55,6 +55,9 @@ public:
   /// Summarize every function under `root`, counting the polls
   /// `getPollSites` places as already present.
   explicit ManagedCollectionAnalysis(mlir::Operation *root);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<ManagedCollectionAnalysis>();
+  }
 
   /// What executing `function` to completion may do, including its callees.
   unsigned getSummary(sim::SimFuncOp function) const;

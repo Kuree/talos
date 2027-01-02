@@ -3,6 +3,7 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "llvm/ADT/DenseMap.h"
 
 namespace talos::sim {
@@ -30,6 +31,9 @@ public:
     Unknown = 16
   };
   explicit SimulationEffectAnalysis(mlir::Operation *root);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<SimulationEffectAnalysis>();
+  }
   unsigned get(sim::SimFuncOp function) const;
   bool isReadOnly(sim::SimFuncOp function) const;
   bool isHarmless(sim::SimFuncOp function) const;

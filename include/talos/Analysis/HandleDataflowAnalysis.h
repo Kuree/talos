@@ -1,9 +1,9 @@
-//===- HandleDataflowAnalysis.h - SSA handles ---------------------*- C++
-//-*-===//
+//===- HandleDataflowAnalysis.h - SSA handles -------------------*- C++ -*-===//
 #ifndef TALOS_ANALYSIS_HANDLEDATAFLOWANALYSIS_H
 #define TALOS_ANALYSIS_HANDLEDATAFLOWANALYSIS_H
 
 #include "mlir/IR/Value.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
@@ -115,6 +115,9 @@ public:
   explicit HandleDataflowAnalysis(sim::SimDesignOp design);
   /// Avoid indexing the design for a single function without driver handles.
   explicit HandleDataflowAnalysis(sim::SimFuncOp function);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<HandleDataflowAnalysis>();
+  }
   HandleDataflowResult analyze(sim::SimFuncOp function) const;
   /// Solves the design's functions concurrently, so that a serial visit of
   /// them afterwards finds each result in the cache. A no-op off the main

@@ -2,6 +2,7 @@
 #define TALOS_ANALYSIS_LOGICBITANALYSIS_H
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseMap.h"
 #include <optional>
@@ -47,6 +48,9 @@ class LogicBitAnalysis {
 public:
   LogicBitAnalysis() = default;
   explicit LogicBitAnalysis(mlir::Operation *operation);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<LogicBitAnalysis>();
+  }
   std::optional<LogicBitFacts> get(mlir::Value value) const;
 
 private:

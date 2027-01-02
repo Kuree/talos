@@ -1,5 +1,6 @@
 //===- FindReadOnlyConditions.cpp - Wait conditions that only read --------===//
 
+#include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -32,8 +33,10 @@ public:
                   symbols.lookup<sim::SimFuncOp>(binding.getEvaluator()))
             observers.insert(observer);
     });
-    if (observers.empty())
+    if (observers.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
     using Analysis = analysis::TaskActivationAnalysis;
     Analysis activations(
         design, [](sim::SimDPICallOp call) { return !call.getIsPure(); });
@@ -42,6 +45,7 @@ public:
           !activations.has(observer, Analysis::ControlsProcesses))
         sim::set<sim::metadata::ObserverReadsOnly>(
             observer, UnitAttr::get(&getContext()));
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 };
 } // namespace

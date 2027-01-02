@@ -256,8 +256,10 @@ public:
     for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>())
       if (sim::has<sim::metadata::PersistentMonitor>(function))
         monitors.push_back(function);
-    if (monitors.empty())
+    if (monitors.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
     const analysis::HandleDataflowAnalysis handles(design);
     // What a DPI call reads outside the design is not known. A monitor compares
     // its result when the design state that it depends on changes.
@@ -504,6 +506,7 @@ public:
         }
       });
     }
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 
 private:

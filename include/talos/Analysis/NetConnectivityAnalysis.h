@@ -3,6 +3,7 @@
 #ifndef TALOS_ANALYSIS_NETCONNECTIVITYANALYSIS_H
 #define TALOS_ANALYSIS_NETCONNECTIVITYANALYSIS_H
 
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -125,6 +126,9 @@ class NetConnectivityAnalysis {
 public:
   explicit NetConnectivityAnalysis(sim::SimDesignOp design,
                                    bool includeSwitches = false);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<NetConnectivityAnalysis>();
+  }
 
   /// Every logical bit connected to `bit`, sorted by net ID then offset.
   mlir::ArrayRef<NetBit> getComponent(NetBit bit) const;

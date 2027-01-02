@@ -9,6 +9,7 @@
 #define TALOS_ANALYSIS_CLOCKEDGUARDARMANALYSIS_H
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Pass/AnalysisManager.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
@@ -36,6 +37,9 @@ struct ClockedGuard {
 class ClockedGuardArmAnalysis {
 public:
   explicit ClockedGuardArmAnalysis(mlir::Operation *function);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<ClockedGuardArmAnalysis>();
+  }
 
   llvm::ArrayRef<ClockedGuard> getGuards() const { return guards; }
 

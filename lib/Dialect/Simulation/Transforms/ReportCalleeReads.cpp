@@ -123,8 +123,10 @@ public:
           sim::has<sim::metadata::ReportsCalleeReads>(operation))
         calls.push_back(operation);
     });
-    if (calls.empty())
+    if (calls.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
     SymbolTable symbols(design);
     copies.clear();
     scopes.clear();
@@ -137,7 +139,7 @@ public:
       nextCodeUnit = std::max(nextCodeUnit, unit.getId() + 1);
       scopes[unit.getId()] = unit.getScopeId();
     }
-    analysis::ClassDispatchAnalysis classes(design);
+    const auto &classes = getAnalysis<analysis::ClassDispatchAnalysis>();
     dispatch = &classes;
     SmallVector<sim::SimFuncOp> pending;
     for (Operation *call : calls) {
@@ -150,6 +152,7 @@ public:
         return signalPassFailure();
     }
     dispatch = nullptr;
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 
 private:

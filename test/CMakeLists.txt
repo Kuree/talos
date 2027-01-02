@@ -463,6 +463,7 @@ set_target_properties(TalosNativePartitionTests PROPERTIES
 # Exhaustive oracles for compiler analyses: each enumerates a family of small
 # programs and checks every proof against direct execution.
 add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
+  Support/AnalysisInvalidationTest.cpp
   Support/NativeEvalRankAnalysisTest.cpp
   Support/NativeGCCollectionsTest.cpp
   Support/ActivationOracleTest.cpp

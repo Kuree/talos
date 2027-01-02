@@ -60,8 +60,8 @@ struct Calls {
   DenseMap<Block *, Phase> seeds;
   DenseMap<Operation *, SmallVector<Operation *, 1>> callers;
 
-  void build(sim::SimDesignOp design, SymbolTable &table, SymbolUsers &users) {
-    ClassDispatchAnalysis dispatch(design);
+  void build(sim::SimDesignOp design, SymbolTable &table, SymbolUsers &users,
+             const ClassDispatchAnalysis &dispatch) {
     for (auto fn : design.getOps<sim::SimFuncOp>()) {
       if (fn.isExternal())
         continue;
@@ -525,13 +525,30 @@ AutomaticCaptureAnalysis::AutomaticCaptureAnalysis(sim::SimDesignOp design) {
 }
 
 WaitStabilityAnalysis::WaitStabilityAnalysis(sim::SimDesignOp design) {
+  ClassDispatchAnalysis dispatch(design);
+  analyze(design, dispatch);
+}
+
+WaitStabilityAnalysis::WaitStabilityAnalysis(sim::SimDesignOp design,
+                                             AnalysisManager &am) {
+  analyze(design, am.getAnalysis<ClassDispatchAnalysis, sim::SimDesignOp>());
+}
+
+bool WaitStabilityAnalysis::isInvalidated(
+    const AnalysisManager::PreservedAnalyses &pa) const {
+  return !pa.isPreserved<WaitStabilityAnalysis>() ||
+         !pa.isPreserved<ClassDispatchAnalysis>();
+}
+
+void WaitStabilityAnalysis::analyze(sim::SimDesignOp design,
+                                    const ClassDispatchAnalysis &dispatch) {
   SymbolTableCollection tables;
   SymbolUsers users;
   if (failed(users.build(tables, design)))
     return;
   auto &table = tables.getSymbolTable(design);
   Calls calls;
-  calls.build(design, table, users);
+  calls.build(design, table, users, dispatch);
   DenseMap<Operation *, Phase> before;
   DataFlowSolver solver;
   solver.load<SetupFlow>(calls, before);

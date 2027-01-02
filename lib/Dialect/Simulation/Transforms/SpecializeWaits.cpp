@@ -1,5 +1,6 @@
 //===- SpecializeWaits.cpp - Ordinary waits on selected signals -----------===//
 
+#include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/WaitStabilityAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -470,8 +471,13 @@ class TalosSimSpecializeWaitsPass final
       budget -= choices.size();
       waits.push_back({wait, edge, std::move(choices), retry});
     });
+    if (waits.empty()) {
+      markAllAnalysesPreserved();
+      return;
+    }
     for (auto &wait : waits)
       wait.rewrite();
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 };
 } // namespace

@@ -296,6 +296,9 @@ struct ClassCallTargets {
                           FlatSymbolRefAttr::get(operation->getContext(),
                                                  function.getSymName())});
   }
+  bool isInvalidated(const AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<ClassCallTargets>();
+  }
   const ClassCallTarget *lookup(StringRef name) const {
     auto found = functions.find(name);
     return found == functions.end() ? nullptr : &found->second;

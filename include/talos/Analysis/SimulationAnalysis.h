@@ -10,6 +10,7 @@
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 
 #include "mlir/IR/Value.h"
+#include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -34,6 +35,9 @@ namespace talos::analysis {
 class NBAMergeSafety {
 public:
   explicit NBAMergeSafety(sim::SimDesignOp design);
+  bool isInvalidated(const mlir::AnalysisManager::PreservedAnalyses &pa) const {
+    return !pa.isPreserved<NBAMergeSafety>();
+  }
   /// Nothing observes an intermediate value: any merge, including a
   /// compile-time fold that drops the earlier write, is exact.
   bool storageMayMerge(uint64_t descriptor) const {

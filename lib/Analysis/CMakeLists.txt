@@ -92,6 +92,7 @@ add_mlir_library(TalosSimulationAnalysis
   MLIRFuncDialect
   MLIRInferIntRangeCommon
   MLIRLLVMDialect
+  MLIRPass
   MLIRTransforms
   MLIRUBDialect
   MLIRIR

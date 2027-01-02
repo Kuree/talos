@@ -724,12 +724,13 @@ class TalosSimPrivateArgumentCopiesPass final
     // From here on each store is one like any other.
     for (sim::SimFuncOp function : functions)
       sim::remove<sim::metadata::StaticArguments>(function);
-    if (!makesElements)
-      return;
-    for (sim::SimFuncOp function : functions)
-      function.walk([](Operation *op) {
-        sim::remove<sim::metadata::MakesReferencedElement>(op);
-      });
+    if (makesElements) {
+      for (sim::SimFuncOp function : functions)
+        function.walk([](Operation *op) {
+          sim::remove<sim::metadata::MakesReferencedElement>(op);
+        });
+    }
+    markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
   }
 
   /// Reports what changes a variable, net or object in the Postponed region

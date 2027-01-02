@@ -389,7 +389,7 @@ public:
 
 void TalosSimSCCPPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  analysis::ClassDispatchAnalysis classDispatch(design);
+  const auto &classDispatch = getAnalysis<analysis::ClassDispatchAnalysis>();
   SmallVector<FunctionInfo, 0> functions;
   llvm::StringMap<unsigned> symbolToFunction;
 
@@ -1041,8 +1041,11 @@ void TalosSimSCCPPass::runOnOperation() {
               return success();
             rewriteFunction(finalConstants[index], functions[index].function);
             return success();
-          })))
+          }))) {
     signalPassFailure();
+    return;
+  }
+  markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
 }
 
 } // namespace
