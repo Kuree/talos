@@ -993,6 +993,7 @@ static void buildTalosToSimulationPipelineImpl(
     functionManager.addPass(createCSEPass());
     // Promote direct local cells. Keep aggregate field accesses addressable;
     // native lowering exposes them to LLVM's target-aware SROA pipeline.
+    functionManager.addPass(createTalosSimPromoteLocalViewsPass());
     functionManager.addPass(createMem2Reg());
     functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
@@ -1095,6 +1096,7 @@ static void buildTalosToSimulationPipelineImpl(
     // changing automatic initialization or lifetime. Expose whole-value
     // updates before promoting newly private cells (7.4.6, 11.5.1).
     functionManager.addPass(createTalosCanonicalizePass());
+    functionManager.addPass(createTalosSimPromoteLocalViewsPass());
     functionManager.addPass(createMem2Reg());
     functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
@@ -1196,6 +1198,7 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(createTalosSimSimplifyBodiesPass(simplifyOptions));
     auto &functions = designManager.nest<sim::SimFuncOp>();
     functions.addPass(createTalosCanonicalizePass());
+    functions.addPass(createTalosSimPromoteLocalViewsPass());
     functions.addPass(createMem2Reg());
     functions.addPass(createCSEPass());
   }
@@ -1228,6 +1231,7 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(createTalosSimSimplifyBodiesPass(simplifyOptions));
     auto &functions = designManager.nest<sim::SimFuncOp>();
     functions.addPass(createTalosCanonicalizePass());
+    functions.addPass(createTalosSimPromoteLocalViewsPass());
     functions.addPass(createMem2Reg());
     functions.addPass(createCSEPass());
   }

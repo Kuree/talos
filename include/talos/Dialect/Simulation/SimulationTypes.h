@@ -57,6 +57,12 @@ std::optional<unsigned> getArrayElementOrdinal(::mlir::Type type,
 /// struct/array children. Managed handles occupy one 64-bit aligned word.
 std::optional<uint64_t> getProvenanceSpan(::mlir::Type type);
 
+/// Offset of a static member path inside packed storage. Returns std::nullopt
+/// when a tagged packed union requires an active-member check (IEEE 1800-2023
+/// 7.3.2) or when any index is invalid.
+std::optional<uint64_t> getPackedMemberOffset(::mlir::Type type,
+                                              ::llvm::ArrayRef<int64_t> path);
+
 /// Physical storage extent, including an unpacked tagged union's tag.
 /// For a reference, this is the extent of the referenced object.
 std::optional<uint64_t> getElementStorageSpan(::mlir::Type type);

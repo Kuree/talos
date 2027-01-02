@@ -914,6 +914,25 @@ ObserverType::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
+std::optional<uint64_t> getPackedMemberOffset(Type type,
+                                              ArrayRef<int64_t> path) {
+  uint64_t low = 0;
+  for (int64_t index : path) {
+    if (auto packed = dyn_cast<PackedUnionType>(type);
+        packed && packed.getIsTagged())
+      return std::nullopt;
+    if (index < 0 ||
+        static_cast<uint64_t>(index) > std::numeric_limits<unsigned>::max())
+      return std::nullopt;
+    auto child = getAggregateProvenanceSubelement(type, index);
+    if (!child || child->first > std::numeric_limits<uint64_t>::max() - low)
+      return std::nullopt;
+    low += child->first;
+    type = getAggregateElementType(type, index);
+  }
+  return low;
+}
+
 std::optional<unsigned> getSimulationStorageBitWidth(Type type) {
   if (isSimulationHandleType(type) || isManagedHandleType(type))
     return simulationHandleBitWidth;

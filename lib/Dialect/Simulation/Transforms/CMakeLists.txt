@@ -19,6 +19,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   MarkStateOnlyWaits.cpp
   PrivateArgumentCopies.cpp
   ProcessCleanup.cpp
+  PromoteLocalViews.cpp
   PruneAssignedContainers.cpp
   PruneOwnUpdateWaits.cpp
   PruneVPIInventory.cpp

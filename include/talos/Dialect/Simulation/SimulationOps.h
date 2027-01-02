@@ -34,6 +34,10 @@
 #include "talos/Interfaces/ScheduleAttrInterfaces.h"
 #include "talos/Interfaces/SuspensionInterfaces.h"
 
+namespace mlir {
+class DominanceInfo;
+} // namespace mlir
+
 #define GET_OP_CLASSES
 #include "talos/Dialect/Simulation/SimulationOps.h.inc"
 
@@ -250,6 +254,13 @@ bool containsSequentialContainer(::mlir::Type type);
 ::mlir::Value materializeDefaultValue(::mlir::OpBuilder &builder,
                                       ::mlir::Location location,
                                       ::mlir::Type type);
+
+/// Whether `allocation` can be promoted into SSA values without violating
+/// cyclic reentry initialization or control-boundary resume semantics
+/// (IEEE 1800-2023 6.21, 9.6.2). Pass a precomputed `dominance` when checking
+/// multiple allocations in the same function.
+bool isPromotableLocalSlot(SimRefAllocOp allocation,
+                           ::mlir::DominanceInfo *dominance = nullptr);
 
 } // namespace talos::sim
 

@@ -1,4 +1,10 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(canonicalize)))' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(canonicalize,talos-sim-promote-local-views,canonicalize)))' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(canonicalize)))' | FileCheck %s --check-prefix=CANON
+
+// CANON-LABEL: simulation.func @small(
+// CANON: simulation.ref.subelement
+// CANON-LABEL: simulation.func @packed(
+// CANON: simulation.ref.extract
 
 !ctx = !simulation.context
 !word = !simulation.logic<32>

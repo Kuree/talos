@@ -28,6 +28,7 @@
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/Transforms/SourceMemoryForwarding.h"
 
 #include "talos/Analysis/NativeAOTAnalysis.h"
@@ -2530,6 +2531,7 @@ public:
     // lowering cannot resolve.
     TalosCanonicalizePassOptions bottomUp{/*topDown=*/false};
     pipeline.addPass(createTalosCanonicalizePass(bottomUp));
+    pipeline.addPass(createTalosSimPromoteLocalViewsPass());
     // Promote whole values before splitting slots. Packed words and aggregate
     // copies can already be SSA; decomposing them first creates field phis and
     // reconstructs values that were available as one reaching definition.

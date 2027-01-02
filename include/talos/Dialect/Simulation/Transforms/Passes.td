@@ -789,4 +789,21 @@ def PropagateInitializedStorageFunctionPass
   ];
 }
 
+def TalosSimPromoteLocalViewsPass
+    : Pass<"talos-sim-promote-local-views", "talos::sim::SimFuncOp"> {
+  let summary = "Rewrite nonescaping local aggregate and packed views as whole-value updates";
+  let description = [{
+    Replaces nonescaping local array, subelement, and packed slice views on
+    `simulation.ref.alloc` with whole-value loads, value-level extracts and
+    inserts, and whole-value stores so `mem2reg` can promote the allocation
+    to SSA values while preserving overlapping-slice and out-of-range index
+    semantics (IEEE 1800-2023 6.21, 7.4.5, 11.5.1). Computes dominance once
+    per function when control boundaries are present.
+  }];
+  let dependentDialects = [
+    "mlir::arith::ArithDialect",
+    "talos::sim::TalosSimulationDialect"
+  ];
+}
+
 #endif

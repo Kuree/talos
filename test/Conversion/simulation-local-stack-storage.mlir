@@ -1,4 +1,4 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(canonicalize,mem2reg,canonicalize)))' | FileCheck %s --check-prefix=REF
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(canonicalize,talos-sim-promote-local-views,mem2reg,canonicalize)))' | FileCheck %s --check-prefix=REF
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=LLVM
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | talos-translate --mlir-to-llvmir | opt -passes='default<O3>,verify' -S | FileCheck %s --check-prefix=OPT
 

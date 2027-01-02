@@ -2092,7 +2092,8 @@ bool needsReentryReset(SimRefAllocOp allocation) {
 // itself and would forward the value the slot had when the block was entered.
 // A slot declared outside such a block and written inside it, when the block
 // can suspend, therefore stays in memory.
-static bool isWrittenAcrossControlResume(SimRefAllocOp allocation) {
+static bool isWrittenAcrossControlResume(SimRefAllocOp allocation,
+                                         DominanceInfo *cachedDominance) {
   Region *region = allocation->getParentRegion();
   SmallVector<SimControlBoundaryOp> boundaries;
   for (Block &block : *region)
@@ -2100,7 +2101,11 @@ static bool isWrittenAcrossControlResume(SimRefAllocOp allocation) {
       boundaries.push_back(boundary);
   if (boundaries.empty())
     return false;
-  DominanceInfo dominance(region->getParentOp());
+  std::optional<DominanceInfo> ownedDominance;
+  if (!cachedDominance)
+    ownedDominance.emplace(region->getParentOp());
+  DominanceInfo &dominance =
+      cachedDominance ? *cachedDominance : *ownedDominance;
   for (SimControlBoundaryOp boundary : boundaries) {
     Block *body = boundary.getBody();
     if (dominance.dominates(body, allocation->getBlock()))
@@ -2131,14 +2136,18 @@ static bool isWrittenAcrossControlResume(SimRefAllocOp allocation) {
   return false;
 }
 
-SmallVector<MemorySlot> SimRefAllocOp::getPromotableSlots() {
+bool isPromotableLocalSlot(SimRefAllocOp allocation, DominanceInfo *dominance) {
   // The initial value belongs to each execution of ref.alloc, not merely to
   // the first entry into its function. Generic mem2reg models an allocator as
   // one definition. A cyclic allocation is therefore only safe to promote
   // when an explicit store resets it before its first use on every reentry.
-  if (needsReentryReset(*this))
-    return {};
-  if (isWrittenAcrossControlResume(*this))
+  if (needsReentryReset(allocation))
+    return false;
+  return !isWrittenAcrossControlResume(allocation, dominance);
+}
+
+SmallVector<MemorySlot> SimRefAllocOp::getPromotableSlots() {
+  if (!isPromotableLocalSlot(*this))
     return {};
   return {{getResult(), getResult().getType().getElementType()}};
 }
