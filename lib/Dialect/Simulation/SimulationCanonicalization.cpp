@@ -1403,8 +1403,9 @@ static bool isWholeValueArithmetic(Value value) {
 template <typename OldOp, typename NewOp>
 static void replaceWithNewOp(PatternRewriter &rewriter, OldOp oldOp,
                              NewOp newOp) {
-  for (NamedAttribute attribute : oldOp->getDiscardableAttrDictionary())
-    newOp->setAttr(attribute.getName(), attribute.getValue());
+  DictionaryAttr discardable = oldOp->getDiscardableAttrDictionary();
+  if (!discardable.empty())
+    newOp->setDiscardableAttrs(discardable);
   rewriter.replaceOp(oldOp, newOp.getResult());
 }
 
@@ -2155,9 +2156,12 @@ struct MergeAdjacentConcatExtracts final : OpRewritePattern<SimLogicConcatOp> {
     if (!changed)
       return failure();
     if (inputs.size() == 1) {
-      for (NamedAttribute attribute : op->getDiscardableAttrDictionary())
-        inputs.front().getDefiningOp()->setAttr(attribute.getName(),
-                                                attribute.getValue());
+      DictionaryAttr discardable = op->getDiscardableAttrDictionary();
+      if (!discardable.empty()) {
+        Operation *mergedOp = inputs.front().getDefiningOp();
+        rewriter.modifyOpInPlace(
+            mergedOp, [&] { mergedOp->setDiscardableAttrs(discardable); });
+      }
       rewriter.replaceOp(op, inputs.front());
       return success();
     }
@@ -2331,9 +2335,7 @@ struct ConstantDynamicExtract final : OpRewritePattern<DynamicOp> {
     auto replacement =
         StaticOp::create(rewriter, op.getLoc(), op.getResult().getType(),
                          op.getInput(), rewriter.getI64IntegerAttr(low));
-    for (NamedAttribute attribute : op->getDiscardableAttrDictionary())
-      replacement->setAttr(attribute.getName(), attribute.getValue());
-    rewriter.replaceOp(op, replacement.getResult());
+    replaceWithNewOp(rewriter, op, replacement);
     return success();
   }
 };
@@ -2458,7 +2460,7 @@ static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
     Location location = user->getLoc();
     if (auto load = dyn_cast<SimRefLoadOp>(user)) {
       auto bits = SimRefLoadOp::create(rewriter, location, viewed, fourState);
-      bits->setAttrs(load->getAttrs());
+      bits->setDiscardableAttrs(load->getDiscardableAttrDictionary());
       rewriter.replaceOp(load, dropUnknownBits(rewriter, location, bits,
                                                load.getResult().getType()));
       converted = true;
@@ -2467,7 +2469,7 @@ static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
     if (auto sampled = dyn_cast<SimSampledReadOp>(user)) {
       auto bits = SimSampledReadOp::create(
           rewriter, location, viewed, sampled.getExecutionContext(), fourState);
-      bits->setAttrs(sampled->getAttrs());
+      bits->setDiscardableAttrs(sampled->getDiscardableAttrDictionary());
       rewriter.replaceOp(sampled,
                          dropUnknownBits(rewriter, location, bits,
                                          sampled.getResult().getType()));
@@ -2480,7 +2482,7 @@ static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
       Value value = addKnownBits(rewriter, location, store.getValue(), viewed);
       auto replacement =
           SimRefStoreOp::create(rewriter, location, value, fourState);
-      replacement->setAttrs(store->getAttrs());
+      replacement->setDiscardableAttrs(store->getDiscardableAttrDictionary());
       rewriter.eraseOp(store);
       converted = true;
       continue;
@@ -2784,7 +2786,7 @@ struct FourStateUnionAccess final : OpRewritePattern<Access> {
                         : viewUnknownBits(reference, viewed);
     if constexpr (std::is_same_v<Access, SimRefLoadOp>) {
       auto load = SimRefLoadOp::create(rewriter, location, viewed, view);
-      load->setAttrs(op->getAttrs());
+      load->setDiscardableAttrs(op->getDiscardableAttrDictionary());
       rewriter.replaceOp(op, dropUnknownBits(rewriter, location, load, type));
     } else if constexpr (samples) {
       // Only packed and real values can be sampled, so sample the bits.
@@ -2800,7 +2802,7 @@ struct FourStateUnionAccess final : OpRewritePattern<Access> {
       }
       auto sampled = SimSampledReadOp::create(rewriter, location, sampledType,
                                               op.getExecutionContext(), source);
-      sampled->setAttrs(op->getAttrs());
+      sampled->setDiscardableAttrs(op->getDiscardableAttrDictionary());
       Value bits = sampled;
       if (!packed)
         bits = SimUnionConstructOp::create(rewriter, location, viewed, bits,
@@ -3074,7 +3076,7 @@ struct PromoteLocalArrayView final : OpRewritePattern<SimRefAllocOp> {
               selection.parent, selected, selection.ordinal);
       auto replacement = SimRefStoreOp::create(
           rewriter, store.getLoc(), selected, allocation.getResult());
-      replacement->setAttrs(store->getAttrs());
+      replacement->setDiscardableAttrs(store->getDiscardableAttrDictionary());
       rewriter.eraseOp(store);
     }
     for (Operation *view : llvm::reverse(selectedViews))
@@ -3241,7 +3243,8 @@ struct PromotePackedLocalView final : OpRewritePattern<SimRefAllocOp> {
                                                   rootType, merged);
           auto replacement = SimRefStoreOp::create(
               rewriter, store.getLoc(), merged, allocation.getResult());
-          replacement->setAttrs(store->getAttrs());
+          replacement->setDiscardableAttrs(
+              store->getDiscardableAttrDictionary());
           rewriter.eraseOp(store);
         }
       }
