@@ -6,82 +6,88 @@
 include "talos/Dialect/Talos/TalosDialect.td"
 include "talos/Dialect/Talos/TalosEnums.td"
 include "talos/Dialect/Talos/TalosTypes.td"
+include "talos/Interfaces/SemanticASTInterface.td"
 include "mlir/IR/OpBase.td"
 include "mlir/IR/SymbolInterfaces.td"
 
-def TalosSemanticASTNode : NativeOpTrait<"SemanticASTNode">;
+class TalosNativeOpTrait<string name> : NativeOpTrait<name> {
+  let cppNamespace = "::talos::ir::OpTrait";
+}
+
+def TalosSemanticASTNode : TalosNativeOpTrait<"SemanticASTNode">;
 def TalosSemanticDeclarativeNode
-    : NativeOpTrait<"SemanticDeclarativeNode">;
+    : TalosNativeOpTrait<"SemanticDeclarativeNode">;
 def TalosSemanticExpressionNode
-    : NativeOpTrait<"SemanticExpressionNode">;
-def TalosSemanticTimingNode : NativeOpTrait<"SemanticTimingNode">;
+    : TalosNativeOpTrait<"SemanticExpressionNode">;
+def TalosSemanticTimingNode : TalosNativeOpTrait<"SemanticTimingNode">;
 def TalosSemanticReferenceRootNode
-    : NativeOpTrait<"SemanticReferenceRootNode">;
-def TalosPatternVariableNode : NativeOpTrait<"PatternVariableNode">;
-def TalosTaggedPatternNode : NativeOpTrait<"TaggedPatternNode">;
-def TalosPatternBindingNode : NativeOpTrait<"PatternBindingNode">;
-def TalosAggregateFieldNode : NativeOpTrait<"AggregateFieldNode">;
-def TalosFormalArgumentNode : NativeOpTrait<"FormalArgumentNode">;
-def TalosCoverageGroupNode : NativeOpTrait<"CoverageGroupNode">;
-def TalosCoveragePointNode : NativeOpTrait<"CoveragePointNode">;
-def TalosCoverageCrossNode : NativeOpTrait<"CoverageCrossNode">;
-def TalosCoverageBinNode : NativeOpTrait<"CoverageBinNode">;
+    : TalosNativeOpTrait<"SemanticReferenceRootNode">;
+def TalosPatternVariableNode : TalosNativeOpTrait<"PatternVariableNode">;
+def TalosTaggedPatternNode : TalosNativeOpTrait<"TaggedPatternNode">;
+def TalosPatternBindingNode : TalosNativeOpTrait<"PatternBindingNode">;
+def TalosAggregateFieldNode : TalosNativeOpTrait<"AggregateFieldNode">;
+def TalosFormalArgumentNode : TalosNativeOpTrait<"FormalArgumentNode">;
+def TalosCoverageGroupNode : TalosNativeOpTrait<"CoverageGroupNode">;
+def TalosCoveragePointNode : TalosNativeOpTrait<"CoveragePointNode">;
+def TalosCoverageCrossNode : TalosNativeOpTrait<"CoverageCrossNode">;
+def TalosCoverageBinNode : TalosNativeOpTrait<"CoverageBinNode">;
 def TalosCoverageBlockEventNode
-    : NativeOpTrait<"CoverageBlockEventNode">;
+    : TalosNativeOpTrait<"CoverageBlockEventNode">;
 def TalosCoverageClockingEventNode
-    : NativeOpTrait<"CoverageClockingEventNode">;
-def TalosCoverageOptionNode : NativeOpTrait<"CoverageOptionNode">;
-def TalosCoverageSelectorNode : NativeOpTrait<"CoverageSelectorNode">;
+    : TalosNativeOpTrait<"CoverageClockingEventNode">;
+def TalosCoverageOptionNode : TalosNativeOpTrait<"CoverageOptionNode">;
+def TalosCoverageSelectorNode : TalosNativeOpTrait<"CoverageSelectorNode">;
 def TalosRejectInvalidSemanticNode
-    : NativeOpTrait<"RejectInvalidSemanticNode">;
+    : TalosNativeOpTrait<"RejectInvalidSemanticNode">;
 def TalosVerifySemanticReferenceGraph
-    : NativeOpTrait<"VerifySemanticReferenceGraph">;
+    : TalosNativeOpTrait<"VerifySemanticReferenceGraph">;
 def TalosVerifyRepetitionMetadata
-    : NativeOpTrait<"VerifyRepetitionMetadata">;
+    : TalosNativeOpTrait<"VerifyRepetitionMetadata">;
 def TalosVerifySequenceRangeMetadata
-    : NativeOpTrait<"VerifySequenceRangeMetadata">;
-def TalosLexicalAssertionBody : NativeOpTrait<"LexicalAssertionBody">;
+    : TalosNativeOpTrait<"VerifySequenceRangeMetadata">;
+def TalosLexicalAssertionBody : TalosNativeOpTrait<"LexicalAssertionBody">;
 def TalosVerifyLexicalSequenceDelays
-    : NativeOpTrait<"VerifyLexicalSequenceDelays">;
+    : TalosNativeOpTrait<"VerifyLexicalSequenceDelays">;
 def TalosVerifyAssertionDeclarationMetadata
-    : NativeOpTrait<"VerifyAssertionDeclarationMetadata">;
+    : TalosNativeOpTrait<"VerifyAssertionDeclarationMetadata">;
 def TalosVerifyAssertionInvocationMetadata
-    : NativeOpTrait<"VerifyAssertionInvocationMetadata">;
+    : TalosNativeOpTrait<"VerifyAssertionInvocationMetadata">;
 def TalosVerifyCheckerInstanceMetadata
-    : NativeOpTrait<"VerifyCheckerInstanceMetadata">;
+    : TalosNativeOpTrait<"VerifyCheckerInstanceMetadata">;
 def TalosVerifyProceduralCheckerMetadata
-    : NativeOpTrait<"VerifyProceduralCheckerMetadata">;
+    : TalosNativeOpTrait<"VerifyProceduralCheckerMetadata">;
 def TalosVerifyCovergroupTypeMetadata
-    : NativeOpTrait<"VerifyCovergroupTypeMetadata">;
+    : TalosNativeOpTrait<"VerifyCovergroupTypeMetadata">;
 def TalosVerifyCoverageOptionContainerMetadata
-    : NativeOpTrait<"VerifyCoverageOptionContainerMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageOptionContainerMetadata">;
 def TalosVerifyCoverpointMetadata
-    : NativeOpTrait<"VerifyCoverpointMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverpointMetadata">;
 def TalosVerifyCoverCrossMetadata
-    : NativeOpTrait<"VerifyCoverCrossMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverCrossMetadata">;
 def TalosVerifyCoverageOptionMetadata
-    : NativeOpTrait<"VerifyCoverageOptionMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageOptionMetadata">;
 def TalosVerifyCoverageBinMetadata
-    : NativeOpTrait<"VerifyCoverageBinMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageBinMetadata">;
 def TalosVerifyCoverageBlockEventMetadata
-    : NativeOpTrait<"VerifyCoverageBlockEventMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageBlockEventMetadata">;
 def TalosVerifyCoverageConditionSelectorMetadata
-    : NativeOpTrait<"VerifyCoverageConditionSelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageConditionSelectorMetadata">;
 def TalosVerifyCoverageUnarySelectorMetadata
-    : NativeOpTrait<"VerifyCoverageUnarySelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageUnarySelectorMetadata">;
 def TalosVerifyCoverageBinarySelectorMetadata
-    : NativeOpTrait<"VerifyCoverageBinarySelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageBinarySelectorMetadata">;
 def TalosVerifyCoverageSetSelectorMetadata
-    : NativeOpTrait<"VerifyCoverageSetSelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageSetSelectorMetadata">;
 def TalosVerifyCoverageWithSelectorMetadata
-    : NativeOpTrait<"VerifyCoverageWithSelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageWithSelectorMetadata">;
 def TalosVerifyCoverageCrossIdSelectorMetadata
-    : NativeOpTrait<"VerifyCoverageCrossIdSelectorMetadata">;
+    : TalosNativeOpTrait<"VerifyCoverageCrossIdSelectorMetadata">;
 
 class TalosASTNodeOp<string mnemonic, list<Trait> traits = [],
                        dag semanticArgs = (ins)>
     : Op<TalosDialect, mnemonic,
-         !listconcat([NoTerminator, SingleBlock, TalosSemanticASTNode],
+         !listconcat([NoTerminator, SingleBlock, TalosSemanticASTNode,
+                      SemanticASTOpInterface],
                      traits)> {
   let summary = "Concrete high-level elaborated SystemVerilog operation";
   let description = [{
@@ -104,6 +110,20 @@ class TalosASTNodeOp<string mnemonic, list<Trait> traits = [],
   ), semanticArgs);
   let regions = (region AnyRegion:$body);
   let assemblyFormat = "prop-dict attr-dict-with-keyword $body";
+  let extraClassDeclaration = [{
+    bool isDeclarativeASTNode() {
+      return (*this)->hasTrait<::talos::ir::OpTrait::SemanticDeclarativeNode>();
+    }
+    bool isExpressionASTNode() {
+      return (*this)->hasTrait<::talos::ir::OpTrait::SemanticExpressionNode>();
+    }
+    bool isTimingASTNode() {
+      return (*this)->hasTrait<::talos::ir::OpTrait::SemanticTimingNode>();
+    }
+    bool isInvalidSemanticNode() {
+      return (*this)->hasTrait<::talos::ir::OpTrait::RejectInvalidSemanticNode>();
+    }
+  }];
 }
 
 class TalosInvalidASTNodeOp<string mnemonic>
@@ -430,7 +450,7 @@ class TalosInstanceASTNodeOp<string mnemonic>
 }
 
 def SVPortConnectionOp : Op<TalosDialect, "sv.port.connection", [
-    NoTerminator, TalosSemanticASTNode
+    NoTerminator, TalosSemanticASTNode, SemanticASTOpInterface
   ]> {
   let summary = "one resolved scalar elaborated port connection";
   let arguments = (ins

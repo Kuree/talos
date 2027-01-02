@@ -181,7 +181,7 @@ bool keepsMark(Operation *operation) {
           sim::SimCoveragePointHitOp>(operation))
     return true;
   // A new string changes nothing that exists.
-  if (operation->hasTrait<OpTrait::AllocatesManagedStorage>())
+  if (operation->hasTrait<sim::OpTrait::AllocatesManagedStorage>())
     return llvm::all_of(operation->getResultTypes(),
                         llvm::IsaPred<sim::StringType>) &&
            llvm::all_of(operation->getOperandTypes(), [](Type type) {

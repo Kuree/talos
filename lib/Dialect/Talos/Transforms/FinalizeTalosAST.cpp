@@ -42,7 +42,7 @@ public:
     return module.walk([&](Operation *op) {
                    if (op == module.getOperation())
                      return WalkResult::advance();
-                   if (op->hasTrait<OpTrait::RejectInvalidSemanticNode>() ||
+                   if (op->hasTrait<ir::OpTrait::RejectInvalidSemanticNode>() ||
                        !hasLegalTypesAndAttributes(op)) {
                      op->emitError()
                          << "failed to finalize operation '" << op->getName()
@@ -177,7 +177,7 @@ private:
       }
     }
 
-    if (op->hasTrait<OpTrait::RejectInvalidSemanticNode>() ||
+    if (op->hasTrait<ir::OpTrait::RejectInvalidSemanticNode>() ||
         !hasLegalTypesAndAttributes(op)) {
       return op->emitError()
              << "failed to finalize operation '" << op->getName()

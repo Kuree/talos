@@ -466,6 +466,7 @@ add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
   Support/ActivationOracleTest.cpp
   Support/BoundedLoopOracleTest.cpp
   Support/ContextCacheTest.cpp
+  Support/InterfacesTest.cpp
   Support/NativeRuntimePrototypeTest.cpp
   Support/OrderedDenseAnalysisTest.cpp
   Support/OverlapIndexTest.cpp
@@ -482,6 +483,7 @@ target_include_directories(TalosAnalysisOracleTests PRIVATE
 )
 target_link_libraries(TalosAnalysisOracleTests PRIVATE
   TalosSimulationAnalysis
+  TalosIR
   TalosSimulationIR
   TalosScheduleIR
   TalosScheduleNativeTransforms
@@ -507,6 +509,7 @@ add_llvm_executable(TalosAnalysisMemoryTests EXCLUDE_FROM_ALL
 llvm_update_compile_flags(TalosAnalysisMemoryTests)
 target_link_libraries(TalosAnalysisMemoryTests PRIVATE
   TalosSimulationAnalysis
+  TalosIR
   TalosSimulationIR
   TalosScheduleIR
   TalosScheduleNativeTransforms

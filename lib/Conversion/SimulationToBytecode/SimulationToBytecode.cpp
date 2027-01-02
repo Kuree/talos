@@ -1010,7 +1010,7 @@ LogicalResult Encoder::encodeContinuationOrdinals(FunctionPlan &plan) {
 }
 
 bool Encoder::mayCollect(Operation *operation) {
-  return operation->hasTrait<OpTrait::AllocatesManagedStorage>() ||
+  return operation->hasTrait<sim::OpTrait::AllocatesManagedStorage>() ||
          analysis::mayRunForeignDesignCode(operation) ||
          isa<sim::SimGCSafepointOp, sim::SimCallOp, sim::SimClassDirectCallOp,
              sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(

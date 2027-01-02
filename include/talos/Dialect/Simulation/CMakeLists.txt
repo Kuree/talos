@@ -27,7 +27,8 @@ mlir_tablegen(SimulationOpDefs.cpp.inc -gen-op-defs
               --op-shard-count=${TALOS_OP_SHARD_COUNT})
 add_public_tablegen_target(TalosSimulationOpsIncGen)
 add_dependencies(TalosSimulationOpsIncGen TalosScheduleAttrsIncGen
-  TalosScheduleFieldsIncGen)
+  TalosScheduleFieldsIncGen TalosLogicTransferInterfaceIncGen
+  TalosScheduleAttrInterfacesIncGen TalosSuspensionInterfacesIncGen)
 
 set(LLVM_TARGET_DEFINITIONS SimulationDialect.td)
 mlir_tablegen(SimulationDialect.h.inc -gen-dialect-decls

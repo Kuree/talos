@@ -822,7 +822,7 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
       clonedCross->walk([&](Operation *nested) {
         if (isa<semantic::SVCoverageOptionOp>(nested))
           nested->setAttr("owner_symbol", clonedCrossReference);
-        if (nested->hasTrait<OpTrait::CoverageSelectorNode>())
+        if (nested->hasTrait<talos::ir::OpTrait::CoverageSelectorNode>())
           nested->setAttr("enclosing_cross_symbol", clonedCrossReference);
       });
       SmallVector<Attribute> effectiveTargets;

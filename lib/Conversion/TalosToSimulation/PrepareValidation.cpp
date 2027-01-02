@@ -959,7 +959,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
       invalid = true;
       return;
     }
-    if ((op->hasTrait<OpTrait::SemanticDeclarativeNode>() &&
+    if ((op->hasTrait<talos::ir::OpTrait::SemanticDeclarativeNode>() &&
          !isSupportedClassDeclaration(op) && !isSupportedAssertionNode(op) &&
          !isSupportedConstraintNode(op) && !isCoverageNode(op) &&
          !isInsideCovergroup(op) && !isSupportedRandSequenceNode(op) &&

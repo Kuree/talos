@@ -1810,7 +1810,7 @@ public:
 
 private:
   static bool isDeclarative(Operation *op) {
-    return op->hasTrait<OpTrait::SemanticDeclarativeNode>();
+    return op->hasTrait<talos::ir::OpTrait::SemanticDeclarativeNode>();
   }
   static bool isBinary(Operation *op, semantic::SVBinaryOperator kind) {
     auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(op);

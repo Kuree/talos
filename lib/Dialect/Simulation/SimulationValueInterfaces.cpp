@@ -56,4 +56,36 @@ void SimLogicClog2Op::inferResultRangesFromOptional(
   setResultRange(getResult(), IntegerValueRange(ConstantIntRanges::fromUnsigned(
                                   APInt(32, 0), APInt(32, maximum))));
 }
+
+bool SimLogicUnaryOp::isBitwiseLogic() { return isBitwiseNegation(); }
+
+bool SimLogicReductionOp::isReductionLogic() { return true; }
+
+bool SimLogicBinaryOp::isBitwiseLogic() {
+  switch (getKind()) {
+  case BinaryKind::And:
+  case BinaryKind::Or:
+  case BinaryKind::Xor:
+  case BinaryKind::Xnor:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool SimLogicBinaryOp::isKnownPreserving() {
+  switch (getKind()) {
+  case BinaryKind::UDiv:
+  case BinaryKind::SDiv:
+  case BinaryKind::UMod:
+  case BinaryKind::SMod:
+    return false;
+  default:
+    return true;
+  }
+}
+
+bool SimLogicShiftOp::isShiftLogic() { return true; }
+
+bool SimLogicCompareOp::isComparisonLogic() { return true; }
 } // namespace talos::sim

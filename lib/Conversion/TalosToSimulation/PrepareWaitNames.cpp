@@ -1072,8 +1072,8 @@ void WaitNames::visit(Operation *op, Role role) {
   if (procedural &&
       isa<SVProceduralAssignStatementOp, SVProceduralDeassignStatementOp>(op))
     return;
-  bool unknown =
-      op->hasTrait<OpTrait::SemanticExpressionNode>() && !knownExpression(op);
+  bool unknown = op->hasTrait<talos::ir::OpTrait::SemanticExpressionNode>() &&
+                 !knownExpression(op);
   if (unknown)
     plan->complete = false;
   llvm::SaveAndRestore whole(widen, widen || unknown);

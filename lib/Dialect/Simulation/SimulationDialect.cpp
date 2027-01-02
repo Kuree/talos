@@ -5,7 +5,6 @@
 #include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
-#include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/WaitReadTable.h"
@@ -54,40 +53,22 @@ using namespace mlir;
 namespace talos::sim {
 
 bool isTypedSuspensionOp(Operation *operation) {
-  return operation->hasTrait<OpTrait::TypedSuspension>();
+  auto susp = dyn_cast_or_null<SuspensionOpInterface>(operation);
+  return susp && susp.isTypedSuspension();
 }
 
 bool isSuspensionTerminator(Operation *operation) {
-  return isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
-             SimSuspendEdgeIffOp, SimSuspendAnyOp, SimSuspendEventOp,
-             SimSuspendEventOrderOp, SimSuspendMailboxOp, SimSuspendSemaphoreOp,
-             SimSuspendForeverOp, SimSuspendAwaitOp, SimSuspendJoinOp,
-             SimSuspendChildrenOp, SimSuspendObserveOp, SimTaskCallOp,
-             SimClassVirtualTaskCallOp, SimProcessControlOp>(operation);
+  auto susp = dyn_cast_or_null<SuspensionOpInterface>(operation);
+  return susp && susp.isSuspensionTerminator();
 }
 
 bool isSuspensionOp(Operation *operation) {
-  return isTypedSuspensionOp(operation) ||
-         isa<SimTaskCallOp, SimClassVirtualTaskCallOp, SimProcessControlOp,
-             SimControlBoundaryOp, schedule::NativeSuspendDelayOp,
-             schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
-             schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendAnyOp,
-             schedule::NativeSuspendClockSetOp, schedule::NativeSuspendEventOp,
-             schedule::NativeSuspendEventOrderOp,
-             schedule::NativeSuspendMailboxOp,
-             schedule::NativeSuspendSemaphoreOp,
-             schedule::NativeSuspendForeverOp, schedule::NativeSuspendAwaitOp,
-             schedule::NativeSuspendJoinOp, schedule::NativeSuspendChildrenOp,
-             schedule::NativeSuspendObserveOp, schedule::NativeProcessControlOp,
-             schedule::NativeControlBoundaryOp, schedule::NativeTaskCallOp,
-             schedule::NativeClassVirtualTaskCallOp>(operation);
+  return isa_and_nonnull<SuspensionOpInterface>(operation);
 }
 
 bool returnsToScheduler(Operation *operation) {
-  return isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
-             SimSuspendEdgeIffOp, SimSuspendClockSetOp, SimSuspendEventOp,
-             SimSuspendEventOrderOp, SimSuspendAnyOp, SimSuspendObserveOp,
-             SimSuspendForeverOp>(operation);
+  auto susp = dyn_cast_or_null<SuspensionOpInterface>(operation);
+  return susp && susp.returnsToScheduler();
 }
 
 bool isDeferredReportSpawn(SimSpawnOp spawn) {
@@ -205,23 +186,8 @@ bool isVPIVisibleEntryKind(EntryKind kind) {
 }
 
 uint32_t getWaitEntryCount(Operation *operation) {
-  return TypeSwitch<Operation *, uint32_t>(operation)
-      .Case<SimSuspendChangeOp, SimSuspendEdgeOp, SimSuspendEventOp,
-            SimSuspendMailboxOp, SimSuspendSemaphoreOp, SimSuspendAwaitOp>(
-          [](auto) { return 1; })
-      .Case<SimSuspendEdgeIffOp>([](auto) { return 2; })
-      .Case<SimSuspendAnyOp>(
-          [](auto op) { return static_cast<uint32_t>(op.getWatched().size()); })
-      .Case<SimSuspendClockSetOp>([](auto op) {
-        return static_cast<uint32_t>(op.getPrimaries().size() +
-                                     op.getConditions().size());
-      })
-      .Case<SimSuspendEventOrderOp>(
-          [](auto op) { return static_cast<uint32_t>(op.getEvents().size()); })
-      .Case<SimSuspendJoinOp>([](auto op) {
-        return static_cast<uint32_t>(op.getProcesses().size());
-      })
-      .Default([](Operation *) { return 0; });
+  auto wait = dyn_cast_or_null<WaitOpInterface>(operation);
+  return wait ? wait.getWaitEntryCount() : 0;
 }
 
 namespace {

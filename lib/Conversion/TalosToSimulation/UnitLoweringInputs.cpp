@@ -432,7 +432,7 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
   });
   if (!receiverIndices.empty())
     module->walk([&](Operation *index) {
-      if (index->hasTrait<OpTrait::SemanticExpressionNode>()) {
+      if (index->hasTrait<talos::ir::OpTrait::SemanticExpressionNode>()) {
         auto id = index->getAttrOfType<IntegerAttr>("node_id");
         auto found = receiverIndices.find(id);
         if (found != receiverIndices.end() && !found->second) {

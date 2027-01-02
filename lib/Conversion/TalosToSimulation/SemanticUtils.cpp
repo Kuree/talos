@@ -256,7 +256,7 @@ getSimulationVirtualInterfaceTypespecSymbol(SymbolRefAttr semanticInterface,
 }
 
 bool isSemanticOp(Operation *op) {
-  return op->hasTrait<OpTrait::SemanticASTNode>();
+  return isa<talos::SemanticASTOpInterface>(op);
 }
 
 bool isCodeUnit(Operation *op) {

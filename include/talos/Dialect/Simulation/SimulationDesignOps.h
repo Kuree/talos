@@ -31,7 +31,7 @@ namespace talos::sim {
 template <typename FnT, typename OpT = mlir::detail::first_argument<FnT>,
           typename ResultT = std::invoke_result_t<FnT &, OpT>>
 ResultT forEachDesignOp(mlir::Operation *root, FnT &&callback) {
-  static_assert(OpT::template hasTrait<mlir::OpTrait::DesignLevel>(),
+  static_assert(OpT::template hasTrait<talos::sim::OpTrait::DesignLevel>(),
                 "only design-level operations sit directly in module and "
                 "design blocks");
   if (!llvm::isa<mlir::ModuleOp, SimDesignOp>(root))

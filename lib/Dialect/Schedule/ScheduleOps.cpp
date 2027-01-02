@@ -1979,23 +1979,8 @@ LogicalResult NativeObserverOp::verify() {
 
 namespace talos::schedule {
 uint32_t getNativeWaitEntryCount(Operation *operation) {
-  return TypeSwitch<Operation *, uint32_t>(operation)
-      .Case<NativeSuspendChangeOp, NativeSuspendEdgeOp, NativeSuspendEventOp,
-            NativeSuspendMailboxOp, NativeSuspendSemaphoreOp,
-            NativeSuspendAwaitOp>([](auto) { return 1; })
-      .Case<NativeSuspendEdgeIffOp>([](auto) { return 2; })
-      .Case<NativeSuspendAnyOp>(
-          [](auto op) { return static_cast<uint32_t>(op.getWatched().size()); })
-      .Case<NativeSuspendClockSetOp>([](auto op) {
-        return static_cast<uint32_t>(op.getPrimaries().size() +
-                                     op.getConditions().size());
-      })
-      .Case<NativeSuspendEventOrderOp>(
-          [](auto op) { return static_cast<uint32_t>(op.getEvents().size()); })
-      .Case<NativeSuspendJoinOp>([](auto op) {
-        return static_cast<uint32_t>(op.getProcesses().size());
-      })
-      .Default([](Operation *) { return 0; });
+  auto wait = dyn_cast_or_null<WaitOpInterface>(operation);
+  return wait ? wait.getWaitEntryCount() : 0;
 }
 
 } // namespace talos::schedule

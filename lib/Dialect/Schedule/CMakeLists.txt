@@ -16,7 +16,10 @@ add_mlir_library(TalosScheduleIR
   TalosSimulationAttrsIncGen
   TalosSimulationOpsIncGen
   TalosSimulationTypesIncGen
+  TalosScheduleAttrInterfacesIncGen
+  TalosSuspensionInterfacesIncGen
   LINK_LIBS PUBLIC
+  TalosInterfaces
   MLIRArithDialect
   MLIRControlFlowInterfaces
   MLIRFunctionInterfaces

@@ -7,10 +7,12 @@
 #include "talos/Dialect/Talos/CaseLayout.h"
 #include "talos/Dialect/Talos/TalosDialect.h"
 #include "talos/Dialect/Talos/TalosTypes.h"
+#include "talos/Interfaces/SemanticASTInterface.h"
 
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/OpImplementation.h"

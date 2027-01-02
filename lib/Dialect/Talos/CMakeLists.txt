@@ -1,5 +1,6 @@
 add_mlir_library(TalosIR
   TalosDialect.cpp
+  TalosSemanticTraits.cpp
   TalosSourceVerifiers.cpp
   TalosASTOpDefs0.cpp
   TalosASTOpDefs1.cpp
@@ -14,8 +15,10 @@ add_mlir_library(TalosIR
   TalosEnumsIncGen
   TalosOpsIncGen
   TalosTypesIncGen
+  TalosSemanticASTInterfaceIncGen
 
   LINK_LIBS PUBLIC
+  TalosInterfaces
   MLIRBytecodeOpInterface
   MLIRIR
   MLIRSideEffectInterfaces

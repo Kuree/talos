@@ -282,7 +282,7 @@ bool HighZMasks::subtreeHasZSource(Operation *root, bool inPattern) {
   if (isa<semantic::SVConstantPatternOp, semantic::SVWildcardPatternOp,
           semantic::SVVariablePatternOp, semantic::SVTaggedPatternOp,
           semantic::SVStructurePatternOp>(root) ||
-      root->hasTrait<OpTrait::CoverageBinNode>())
+      root->hasTrait<talos::ir::OpTrait::CoverageBinNode>())
     inPattern = true;
   if (auto c = dyn_cast<semantic::SVCaseStatementOp>(root)) {
     auto layout = c.getLayout();

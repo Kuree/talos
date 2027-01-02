@@ -3071,7 +3071,8 @@ static LogicalResult materializeAssertionExpressions(
         if (failed(emitFormal(formal, anchor, Kind::SeqFormalDecl, ordinal++)))
           return failure();
       } else if (isa<semantic::SVLetTemplateOp>(child) ||
-                 child->hasTrait<OpTrait::SemanticExpressionNode>()) {
+                 child
+                     ->hasTrait<talos::ir::OpTrait::SemanticExpressionNode>()) {
         if (body)
           return source.emitOpError("has more than one source expression");
         body = child;

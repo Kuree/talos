@@ -10,6 +10,8 @@ include "talos/Dialect/Simulation/SimulationEnums.td"
 include "talos/Dialect/Simulation/SimulationAttrs.td"
 include "talos/Dialect/Simulation/SimulationTypes.td"
 include "talos/Dialect/Runtime/RuntimeTypes.td"
+include "talos/Interfaces/LogicTransferInterface.td"
+include "talos/Interfaces/SuspensionInterfaces.td"
 include "mlir/IR/SymbolInterfaces.td"
 include "mlir/Interfaces/CallInterfaces.td"
 include "mlir/Interfaces/CastInterfaces.td"
@@ -27,17 +29,17 @@ include "talos/Dialect/Simulation/SimulationResources.td"
 // container, reference path, or coverage instance. Where code roots managed
 // values eagerly it is a collection point; under polled collection it only
 // records allocation pressure, and a poll must bound it when it repeats.
-def SimAllocatesManagedStorage : NativeOpTrait<"AllocatesManagedStorage">;
+def SimAllocatesManagedStorage : NativeOpTrait<"AllocatesManagedStorage"> {
+  let cppNamespace = "::talos::sim::OpTrait";
+}
 // Sits directly in a module or a design, if anywhere: forEachDesignOp finds
 // these operations without stepping into function bodies.
-def SimDesignLevel : NativeOpTrait<"DesignLevel">;
-// Ends an activation with a wait. SimOp gives it to each `suspend.*` operation.
-def SimTypedSuspension : NativeOpTrait<"TypedSuspension">;
+def SimDesignLevel : NativeOpTrait<"DesignLevel"> {
+  let cppNamespace = "::talos::sim::OpTrait";
+}
 
 class SimOp<string mnemonic, list<Trait> traits = []>
-    : Op<TalosSimulationDialect, mnemonic,
-         !if(!eq(!substr(mnemonic, 0, 8), "suspend."),
-             !listconcat(traits, [SimTypedSuspension]), traits)> {
+    : Op<TalosSimulationDialect, mnemonic, traits> {
   let assemblyFormat =
       "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }
@@ -4099,7 +4101,8 @@ def SimCallOp : SimOp<"call", [
 }
 
 def SimTaskCallOp : SimOp<"task.call", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[
       MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
@@ -4126,6 +4129,7 @@ def SimTaskCallOp : SimOp<"task.call", [
   let assemblyFormat = [{$callee `(` $values `)` `arguments`
     $argument_count `to` $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    bool isSuspensionTerminator() { return true; }
     ::mlir::Operation::operand_range getArguments();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -4134,7 +4138,8 @@ def SimTaskCallOp : SimOp<"task.call", [
 }
 
 def SimClassVirtualTaskCallOp : SimOp<"class.virtual_task_call", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[
       MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
@@ -4170,6 +4175,7 @@ def SimClassVirtualTaskCallOp : SimOp<"class.virtual_task_call", [
     prop-dict attr-dict `:` functional-type(operands, results)
   }];
   let extraClassDeclaration = [{
+    bool isSuspensionTerminator() { return true; }
     ::mlir::Operation::operand_range getArguments();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -5038,7 +5044,8 @@ def SimProcessSetRandomStateOp : SimOp<"process.set_random_state", [
 }
 
 def SimProcessControlOp : SimOp<"process.control", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemWrite<SimSchedulerResource>,
                    MemRead<SimProcessResource>, MemWrite<SimProcessResource>]>
@@ -5064,6 +5071,9 @@ def SimProcessControlOp : SimOp<"process.control", [
   let assemblyFormat = [{$kind $process `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
     prop-dict attr-dict}];
+  let extraClassDeclaration = [{
+    bool isSuspensionTerminator() { return true; }
+  }];
   let hasVerifier = 1;
 }
 
@@ -5250,7 +5260,8 @@ def SimControlEnterOp : SimOp<"control.enter", [
 }
 
 def SimControlBoundaryOp : SimOp<"control.boundary", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimProcessResource>]>
   ]> {
   let summary = "register the resumable exit of a named block activation";
@@ -6722,7 +6733,9 @@ def SimLogicResizeOp : SimOp<"logic.resize", [
   let hasCanonicalizer = 1;
 }
 
-def SimLogicUnaryOp : SimOp<"logic.unary", [Pure]> {
+def SimLogicUnaryOp : SimOp<"logic.unary", [
+    Pure, DeclareOpInterfaceMethods<LogicTransferOpInterface, ["isBitwiseLogic"]>
+  ]> {
   let summary = "evaluate a four-state unary operation";
   let arguments = (ins SimUnaryKind:$kind, SimLogicType:$input);
   let results = (outs SimLogicType:$result);
@@ -6744,7 +6757,10 @@ def SimLogicUnaryOp : SimOp<"logic.unary", [Pure]> {
   let hasCanonicalizer = 1;
 }
 
-def SimLogicReductionOp : SimOp<"logic.reduction", [Pure]> {
+def SimLogicReductionOp : SimOp<"logic.reduction", [
+    Pure,
+    DeclareOpInterfaceMethods<LogicTransferOpInterface, ["isReductionLogic"]>
+  ]> {
   let summary = "four-state packed reduction";
   let arguments = (ins SimReductionKind:$kind, SimLogicType:$input);
   let results = (outs SimLogic1Type:$result);
@@ -6755,7 +6771,11 @@ def SimLogicReductionOp : SimOp<"logic.reduction", [Pure]> {
 }
 
 def SimLogicBinaryOp
-    : SimOp<"logic.binary", [Pure, SameOperandsAndResultType]> {
+    : SimOp<"logic.binary", [
+        Pure, SameOperandsAndResultType,
+        DeclareOpInterfaceMethods<LogicTransferOpInterface,
+                                  ["isBitwiseLogic", "isKnownPreserving"]>
+      ]> {
   let summary = "evaluate four-state arithmetic or bitwise logic";
   let arguments = (ins SimBinaryKind:$kind, SimLogicType:$lhs,
                        SimLogicType:$rhs);
@@ -6766,7 +6786,7 @@ def SimLogicBinaryOp
   let hasCanonicalizer = 1;
 }
 
-def SimLogicPowerOp : SimOp<"logic.power", [Pure]> {
+def SimLogicPowerOp : SimOp<"logic.power", [Pure, LogicTransferOpInterface]> {
   let summary = "four-state integral exponentiation";
   let description = [{
     Computes the base-width modular power for a nonnegative exponent. The
@@ -6782,7 +6802,8 @@ def SimLogicPowerOp : SimOp<"logic.power", [Pure]> {
   let hasFolder = 1;
 }
 
-def SimLogicLogicalOp : SimOp<"logic.logical", [Pure, Commutative]> {
+def SimLogicLogicalOp
+    : SimOp<"logic.logical", [Pure, Commutative, LogicTransferOpInterface]> {
   let summary = "four-state logical conjunction or disjunction";
   let arguments = (ins SimLogicalKind
                    : $kind, SimLogicType
@@ -6796,7 +6817,10 @@ def SimLogicLogicalOp : SimOp<"logic.logical", [Pure, Commutative]> {
 }
 
 def SimLogicShiftOp
-    : SimOp<"logic.shift", [Pure, AllTypesMatch<["input", "result"]>]> {
+    : SimOp<"logic.shift", [
+        Pure, AllTypesMatch<["input", "result"]>,
+        DeclareOpInterfaceMethods<LogicTransferOpInterface, ["isShiftLogic"]>
+      ]> {
   let summary = "four-state shift with an independently typed amount";
   let arguments = (ins SimShiftKind
                    : $kind, SimLogicType
@@ -6811,7 +6835,11 @@ def SimLogicShiftOp
 }
 
 def SimLogicCompareOp
-    : SimOp<"logic.compare", [Pure, SameTypeOperands]> {
+    : SimOp<"logic.compare", [
+        Pure, SameTypeOperands,
+        DeclareOpInterfaceMethods<LogicTransferOpInterface,
+                                  ["isComparisonLogic"]>
+      ]> {
   let summary = "evaluate a logical, case, wildcard, or relational comparison";
   let description = [{
     Operands have the same four-state packed type. Case comparisons, including
@@ -7461,11 +7489,13 @@ def SimEventSnapshotFlushOp : SimOp<"event.snapshot.flush", [
 }
 
 class SimSuspendOp<string mnemonic, dag extraArgs = (ins),
+                   bit yieldsToScheduler = 1, int waitEntryCount = 0,
                    list<Trait> extraTraits = []>
     : SimOp<mnemonic,
             !listconcat(
                 [
-                  Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+                  Terminator, SuspensionOpInterface, WaitOpInterface,
+                  DeclareOpInterfaceMethods<BranchOpInterface>,
                   MemoryEffects<[
                     MemWrite<SimSchedulerResource>, MemWrite<SimProcessResource>
                   ]>
@@ -7481,6 +7511,12 @@ class SimSuspendOp<string mnemonic, dag extraArgs = (ins),
                                       OptionalAttr<SimContinuationSiteAttr>:$site,
                                       OptionalAttr<SimEventRegion>:$resume_region));
   let successors = (successor AnySuccessor : $continuation);
+  let extraClassDeclaration =
+      "bool isTypedSuspension() { return true; }\n"
+      "bool isSuspensionTerminator() { return true; }\n"
+      "bool returnsToScheduler() { return " #
+      !if(yieldsToScheduler, "true", "false") # "; }\n"
+      "uint32_t getWaitEntryCount() { return " # waitEntryCount # "; }\n";
   let hasVerifier = 1;
 }
 
@@ -7491,14 +7527,16 @@ def SimSuspendDelayOp : SimSuspendOp<"suspend.delay", (ins SimTimeType:$delay,
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
-def SimSuspendChangeOp : SimSuspendOp<"suspend.change", (ins AnyType:$watched)> {
+def SimSuspendChangeOp : SimSuspendOp<"suspend.change", (ins AnyType:$watched),
+    /*yieldsToScheduler=*/1, /*waitEntryCount=*/1> {
   let summary = "suspend until a watched value changes";
   let assemblyFormat = [{$watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict `:` type($watched)}];
 }
 
 def SimSuspendEdgeOp : SimSuspendOp<"suspend.edge", (ins
-    SimEdgeKind:$edge, AnyType:$watched)> {
+    SimEdgeKind:$edge, AnyType:$watched),
+    /*yieldsToScheduler=*/1, /*waitEntryCount=*/1> {
   let summary = "suspend until a watched value observes the requested edge";
   let assemblyFormat = [{$edge $watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
@@ -7506,7 +7544,8 @@ def SimSuspendEdgeOp : SimSuspendOp<"suspend.edge", (ins
 }
 
 def SimSuspendEdgeIffOp : SimSuspendOp<"suspend.edge_iff", (ins
-    SimEdgeKind:$edge, AnyType:$watched, AnyType:$condition)> {
+    SimEdgeKind:$edge, AnyType:$watched, AnyType:$condition),
+    /*yieldsToScheduler=*/1, /*waitEntryCount=*/2> {
   let summary = "suspend until a watched event whose level condition is true";
   let description = [{
     The condition is a directly addressable packed object. The scheduler
@@ -7523,7 +7562,7 @@ def SimSuspendEdgeIffOp : SimSuspendOp<"suspend.edge_iff", (ins
 }
 
 def SimSuspendAnyOp : SimOp<"suspend.any", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -7540,6 +7579,12 @@ def SimSuspendAnyOp : SimOp<"suspend.any", [
   let assemblyFormat = [{$values `edges` $edges `to` $continuation
    prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool isSuspensionTerminator() { return true; }
+    bool returnsToScheduler() { return true; }
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getWatched().size());
+    }
     ::mlir::Operation::operand_range getWatched();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -7548,7 +7593,8 @@ def SimSuspendAnyOp : SimOp<"suspend.any", [
 }
 
 def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -7582,6 +7628,12 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
     `to` $continuation prop-dict attr-dict `:` type($values)
   }];
   let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool returnsToScheduler() { return true; }
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getPrimaries().size() +
+                                   getConditions().size());
+    }
     ::mlir::Operation::operand_range getPrimaries();
     ::mlir::Operation::operand_range getConditions();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -7590,14 +7642,15 @@ def SimSuspendClockSetOp : SimOp<"suspend.clock_set", [
   let hasVerifier = 1;
 }
 
-def SimSuspendEventOp : SimSuspendOp<"suspend.event", (ins SimEventType:$event)> {
+def SimSuspendEventOp : SimSuspendOp<"suspend.event", (ins SimEventType:$event),
+    /*yieldsToScheduler=*/1, /*waitEntryCount=*/1> {
   let summary = "suspend until a named event is triggered";
   let assemblyFormat = [{$event `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -7617,6 +7670,12 @@ def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
   let assemblyFormat = [{$values `events` $event_count `to` $continuation
     prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool isSuspensionTerminator() { return true; }
+    bool returnsToScheduler() { return true; }
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getEvents().size());
+    }
     ::mlir::Operation::operand_range getEvents();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -7625,7 +7684,8 @@ def SimSuspendEventOrderOp : SimOp<"suspend.event_order", [
 }
 
 def SimSuspendMailboxOp : SimSuspendOp<"suspend.mailbox", (
-    ins SimMailboxType:$mailbox, SimMailboxWaitKind:$kind)> {
+    ins SimMailboxType:$mailbox, SimMailboxWaitKind:$kind),
+    /*yieldsToScheduler=*/0, /*waitEntryCount=*/1> {
   let summary = "suspend until a mailbox can complete a blocking operation";
   let description = [{
     Suspends on the mailbox's not-empty (`not_empty` for get, `peek` for peek)
@@ -7641,7 +7701,8 @@ def SimSuspendMailboxOp : SimSuspendOp<"suspend.mailbox", (
 }
 
 def SimSuspendSemaphoreOp : SimSuspendOp<"suspend.semaphore", (
-    ins SimSemaphoreType:$semaphore, I32:$keys)> {
+    ins SimSemaphoreType:$semaphore, I32:$keys),
+    /*yieldsToScheduler=*/0, /*waitEntryCount=*/1> {
   let summary = "suspend for a FIFO semaphore acquisition";
   let description = [{
     Suspends until this waiter is at the head of the semaphore's FIFO wait
@@ -7656,7 +7717,7 @@ def SimSuspendSemaphoreOp : SimSuspendOp<"suspend.semaphore", (
 }
 
 def SimSuspendObserveOp : SimOp<"suspend.observe", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -7681,6 +7742,9 @@ def SimSuspendObserveOp : SimOp<"suspend.observe", [
     `:` type($values)
   }];
   let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool isSuspensionTerminator() { return true; }
+    bool returnsToScheduler() { return true; }
     ::mlir::Operation::operand_range getPrimaries();
     ::mlir::Operation::operand_range getInitialValues();
     ::mlir::Operation::operand_range getConditions();
@@ -7697,7 +7761,8 @@ def SimSuspendForeverOp : SimSuspendOp<"suspend.forever"> {
     prop-dict attr-dict}];
 }
 
-def SimSuspendAwaitOp : SimSuspendOp<"suspend.await", (ins SimProcessType:$process)> {
+def SimSuspendAwaitOp : SimSuspendOp<"suspend.await", (ins SimProcessType:$process),
+    /*yieldsToScheduler=*/0, /*waitEntryCount=*/1> {
   let summary = "suspend until the awaited process terminates";
   let description = [{
     Resumes once the target process has finished, whether it terminated
@@ -7709,7 +7774,8 @@ def SimSuspendAwaitOp : SimSuspendOp<"suspend.await", (ins SimProcessType:$proce
 }
 
 def SimSuspendJoinOp : SimOp<"suspend.join", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -7726,6 +7792,11 @@ def SimSuspendJoinOp : SimOp<"suspend.join", [
   let assemblyFormat = [{$kind $values `processes` $process_count `to`
     $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool isSuspensionTerminator() { return true; }
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getProcesses().size());
+    }
     ::mlir::Operation::operand_range getProcesses();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -7734,7 +7805,8 @@ def SimSuspendJoinOp : SimOp<"suspend.join", [
 }
 
 def SimSuspendChildrenOp : SimOp<"suspend.children", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -7746,6 +7818,10 @@ def SimSuspendChildrenOp : SimOp<"suspend.children", [
   let assemblyFormat = [{`to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
     prop-dict attr-dict}];
+  let extraClassDeclaration = [{
+    bool isTypedSuspension() { return true; }
+    bool isSuspensionTerminator() { return true; }
+  }];
   let hasVerifier = 1;
 }
 

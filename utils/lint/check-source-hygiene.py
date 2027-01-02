@@ -17,6 +17,7 @@ import sys
 source = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
 
 USING_NS_RE = re.compile(r"^\s*using\s+namespace\b")
+MLIR_OPTRAIT_NS_RE = re.compile(r"^\s*namespace\s+mlir::OpTrait\b")
 MILESTONE_RE = re.compile(r"\btwo-tier\s+[BPVQ]\d+[a-z]?\b", re.IGNORECASE)
 PRIVATE_RUNTIME_INCLUDE_RE = re.compile(
     r'^\s*#\s*include\s*[<"].*runtime[/\\]lib[/\\]'
@@ -71,6 +72,10 @@ for directory in ("include", "lib", "tools"):
         for lineno, line in enumerate(lines, 1):
             if path.suffix == ".h" and USING_NS_RE.match(line):
                 errors.append(f"{rel}:{lineno}: `using namespace` in header")
+            if path.suffix in {".h", ".cpp"} and MLIR_OPTRAIT_NS_RE.match(line):
+                errors.append(
+                    f"{rel}:{lineno}: do not inject traits into `namespace mlir::OpTrait`"
+                )
             if PRIVATE_RUNTIME_INCLUDE_RE.match(line):
                 errors.append(
                     f"{rel}:{lineno}: compiler source includes private runtime/lib header"

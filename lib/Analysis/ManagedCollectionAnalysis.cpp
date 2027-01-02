@@ -411,7 +411,7 @@ private:
 } // namespace
 
 bool mayAllocateManagedStorage(Operation *operation) {
-  return operation->hasTrait<OpTrait::AllocatesManagedStorage>() ||
+  return operation->hasTrait<sim::OpTrait::AllocatesManagedStorage>() ||
          (isa<sim::SimDPICallOp>(operation) &&
           (llvm::any_of(operation->getOperandTypes(), carriesManagedValues) ||
            llvm::any_of(operation->getResultTypes(), carriesManagedValues)));

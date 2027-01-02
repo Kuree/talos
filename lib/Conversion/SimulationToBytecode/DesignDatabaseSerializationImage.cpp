@@ -1211,9 +1211,10 @@ void DesignDatabaseSerializer::writeDefinitionExpressionAndPropertyTables() {
     writer.setObject(attribute.object);
   }
   for (auto [index, row] : llvm::enumerate(expressionAttributeReverse))
-    detail::writeU32LE(output.data() + expressionAttributeReverseOffset +
-                           index * sizeof(uint32_t),
-                       row);
+    reflection::detail::writeU32LE(output.data() +
+                                       expressionAttributeReverseOffset +
+                                       index * sizeof(uint32_t),
+                                   row);
   for (auto [index, recipe] : llvm::enumerate(expressionTemplates)) {
     ExpressionTemplateWriter writer(output.data() + expressionTemplateOffset +
                                     index * ExpressionTemplateLayout.size);

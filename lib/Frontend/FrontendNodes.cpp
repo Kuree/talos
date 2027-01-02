@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "SlangASTImporter.h"
+#include "talos/Dialect/Coverage/CoverageDialect.h"
 
 #include "llvm/Support/SaveAndRestore.h"
 

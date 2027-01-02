@@ -636,7 +636,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
               semantic::SVDisableSoftConstraintOp,
               semantic::SVForeachConstraintOp>(nested))
         return;
-      if (nested->hasTrait<OpTrait::SemanticDeclarativeNode>() &&
+      if (nested->hasTrait<talos::ir::OpTrait::SemanticDeclarativeNode>() &&
           !isa<semantic::SVExpressionConstraintOp>(nested)) {
         emitError(getSemanticLocation(nested))
             << "constraint form is outside the executable hard-expression "
@@ -645,7 +645,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
         invalid = true;
         return;
       }
-      if (nested->hasTrait<OpTrait::SemanticASTNode>() &&
+      if (nested->hasTrait<talos::ir::OpTrait::SemanticASTNode>() &&
           !isSupportedRandomConstraintExpression(nested)) {
         emitError(getSemanticLocation(nested))
             << "constraint expression is outside the total side-effect-free "
@@ -4418,7 +4418,7 @@ bool DesignPreparation::freezeRandomizeContract(
               semantic::SVDisableSoftConstraintOp,
               semantic::SVForeachConstraintOp>(nested))
         return;
-      if (nested->hasTrait<OpTrait::SemanticDeclarativeNode>() &&
+      if (nested->hasTrait<talos::ir::OpTrait::SemanticDeclarativeNode>() &&
           !isa<semantic::SVExpressionConstraintOp>(nested)) {
         emitError(getSemanticLocation(nested))
             << "constraint form is outside the executable hard-expression "
@@ -4428,7 +4428,7 @@ bool DesignPreparation::freezeRandomizeContract(
         return;
       }
       auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
-      if (nested->hasTrait<OpTrait::SemanticASTNode>() &&
+      if (nested->hasTrait<talos::ir::OpTrait::SemanticASTNode>() &&
           !isSupportedRandomConstraintExpression(nested) &&
           !(call && isRandomContainerSizeCall(call)) &&
           !(call && isStateQueryCall(call)) &&

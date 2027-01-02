@@ -22,7 +22,7 @@ inline ir::SVBlockStatementOp getNamedProcessBody(mlir::Operation *procedure) {
       return {};
     body = nullptr;
     for (mlir::Operation &child : timed.getBody().front()) {
-      if (child.hasTrait<mlir::OpTrait::SemanticTimingNode>())
+      if (child.hasTrait<talos::ir::OpTrait::SemanticTimingNode>())
         continue;
       if (body)
         return {};

@@ -12,6 +12,7 @@ include "mlir/Interfaces/ViewLikeInterface.td"
 include "talos/Dialect/Schedule/ScheduleAttrs.td"
 include "mlir/Dialect/LLVMIR/LLVMTypes.td"
 include "talos/Dialect/Runtime/RuntimeTypes.td"
+include "talos/Interfaces/SuspensionInterfaces.td"
 class ScheduleNativeOp<string mnemonic, list<Trait> traits = []>
     : Op<ScheduleDialect, mnemonic, traits> {
   let assemblyFormat = "operands prop-dict attr-dict `:` functional-type(operands, results)";
@@ -586,11 +587,12 @@ def NativeNBAYieldOp : ScheduleNativeOp<"nba.yield",
   let assemblyFormat = "prop-dict attr-dict";
 }
 class ScheduleNativeSuspendOp<string mnemonic, dag extraArgs = (ins),
-                   list<Trait> extraTraits = []>
+                   int waitEntryCount = 0, list<Trait> extraTraits = []>
     : ScheduleNativeOp<mnemonic,
             !listconcat(
                 [
-                  Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+                  Terminator, SuspensionOpInterface, WaitOpInterface,
+                  DeclareOpInterfaceMethods<BranchOpInterface>,
                   MemoryEffects<[
                     MemWrite<SimSchedulerResource>, MemWrite<SimProcessResource>
                   ]>
@@ -607,6 +609,8 @@ class ScheduleNativeSuspendOp<string mnemonic, dag extraArgs = (ins),
                                       OptionalAttr<SimContinuationSiteAttr>:$site,
                                       OptionalAttr<SimEventRegion>:$resume_region));
   let successors = (successor AnySuccessor : $continuation);
+  let extraClassDeclaration =
+      "uint32_t getWaitEntryCount() { return " # waitEntryCount # "; }\n";
   let hasVerifier = 1;
 }
 def NativeSuspendDelayOp : ScheduleNativeSuspendOp<"suspend.delay", (ins SimTimeType:$delay,
@@ -616,14 +620,15 @@ def NativeSuspendDelayOp : ScheduleNativeSuspendOp<"suspend.delay", (ins SimTime
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
-def NativeSuspendChangeOp : ScheduleNativeSuspendOp<"suspend.change", (ins I64:$watched)> {
+def NativeSuspendChangeOp : ScheduleNativeSuspendOp<"suspend.change", (ins I64:$watched),
+    /*waitEntryCount=*/1> {
   let summary = "suspend until the value at a physical handle changes";
   let assemblyFormat = [{$watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict `:` type($watched)}];
 }
 
 def NativeSuspendEdgeOp : ScheduleNativeSuspendOp<"suspend.edge", (ins
-    SimEdgeKind:$edge, I64:$watched)> {
+    SimEdgeKind:$edge, I64:$watched), /*waitEntryCount=*/1> {
   let summary = "suspend until a physical handle observes the requested edge";
   let assemblyFormat = [{$edge $watched `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
@@ -631,7 +636,7 @@ def NativeSuspendEdgeOp : ScheduleNativeSuspendOp<"suspend.edge", (ins
 }
 
 def NativeSuspendEdgeIffOp : ScheduleNativeSuspendOp<"suspend.edge_iff", (ins
-    SimEdgeKind:$edge, I64:$watched, I64:$condition)> {
+    SimEdgeKind:$edge, I64:$watched, I64:$condition), /*waitEntryCount=*/2> {
   let summary = "suspend until a watched event whose level condition is true";
   let description = [{
     The condition is a directly addressable packed object. The scheduler
@@ -648,7 +653,7 @@ def NativeSuspendEdgeIffOp : ScheduleNativeSuspendOp<"suspend.edge_iff", (ins
 }
 
 def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -665,6 +670,9 @@ def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
   let assemblyFormat = [{$values `edges` $edges `to` $continuation
    prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getWatched().size());
+    }
     ::mlir::Operation::operand_range getWatched();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -673,7 +681,8 @@ def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
 }
 
 def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -704,6 +713,10 @@ def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
     `to` $continuation prop-dict attr-dict `:` type($values)
   }];
   let extraClassDeclaration = [{
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getPrimaries().size() +
+                                   getConditions().size());
+    }
     ::mlir::Operation::operand_range getPrimaries();
     ::mlir::Operation::operand_range getConditions();
     ::mlir::Operation::operand_range getContinuationOperands();
@@ -712,14 +725,15 @@ def NativeSuspendClockSetOp : ScheduleNativeOp<"suspend.clock_set", [
   let hasVerifier = 1;
 }
 
-def NativeSuspendEventOp : ScheduleNativeSuspendOp<"suspend.event", (ins I64:$event)> {
+def NativeSuspendEventOp : ScheduleNativeSuspendOp<"suspend.event", (ins I64:$event),
+    /*waitEntryCount=*/1> {
   let summary = "suspend until a physical named-event handle is triggered";
   let assemblyFormat = [{$event `to` $continuation
     (`(` $continuation_operands^ `:` type($continuation_operands) `)`)? prop-dict attr-dict}];
 }
 
 def NativeSuspendEventOrderOp : ScheduleNativeOp<"suspend.event_order", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -739,6 +753,9 @@ def NativeSuspendEventOrderOp : ScheduleNativeOp<"suspend.event_order", [
   let assemblyFormat = [{$values `events` $event_count `to` $continuation
     prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getEvents().size());
+    }
     ::mlir::Operation::operand_range getEvents();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -747,7 +764,7 @@ def NativeSuspendEventOrderOp : ScheduleNativeOp<"suspend.event_order", [
 }
 
 def NativeSuspendMailboxOp : ScheduleNativeSuspendOp<"suspend.mailbox", (
-    ins I64:$mailbox, SimMailboxWaitKind:$kind)> {
+    ins I64:$mailbox, SimMailboxWaitKind:$kind), /*waitEntryCount=*/1> {
   let summary = "suspend until a mailbox can complete a blocking operation";
   let description = [{
     Suspends on the mailbox's not-empty (`not_empty` for get, `peek` for peek)
@@ -763,7 +780,7 @@ def NativeSuspendMailboxOp : ScheduleNativeSuspendOp<"suspend.mailbox", (
 }
 
 def NativeSuspendSemaphoreOp : ScheduleNativeSuspendOp<"suspend.semaphore", (
-    ins I64:$semaphore, I32:$keys)> {
+    ins I64:$semaphore, I32:$keys), /*waitEntryCount=*/1> {
   let summary = "suspend for a FIFO semaphore acquisition";
   let description = [{
     Suspends until this waiter is at the head of the semaphore's FIFO wait
@@ -778,7 +795,7 @@ def NativeSuspendSemaphoreOp : ScheduleNativeSuspendOp<"suspend.semaphore", (
 }
 
 def NativeSuspendObserveOp : ScheduleNativeOp<"suspend.observe", [
-    Terminator,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
     DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -819,7 +836,8 @@ def NativeSuspendForeverOp : ScheduleNativeSuspendOp<"suspend.forever"> {
     prop-dict attr-dict}];
 }
 
-def NativeSuspendAwaitOp : ScheduleNativeSuspendOp<"suspend.await", (ins I64:$process)> {
+def NativeSuspendAwaitOp : ScheduleNativeSuspendOp<"suspend.await", (ins I64:$process),
+    /*waitEntryCount=*/1> {
   let summary = "suspend until the awaited process terminates";
   let description = [{
     Resumes once the target process has finished, whether it terminated
@@ -831,7 +849,8 @@ def NativeSuspendAwaitOp : ScheduleNativeSuspendOp<"suspend.await", (ins I64:$pr
 }
 
 def NativeSuspendJoinOp : ScheduleNativeOp<"suspend.join", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -848,6 +867,9 @@ def NativeSuspendJoinOp : ScheduleNativeOp<"suspend.join", [
   let assemblyFormat = [{$kind $values `processes` $process_count `to`
     $continuation prop-dict attr-dict `:` type($values)}];
   let extraClassDeclaration = [{
+    uint32_t getWaitEntryCount() {
+      return static_cast<uint32_t>(getProcesses().size());
+    }
     ::mlir::Operation::operand_range getProcesses();
     ::mlir::Operation::operand_range getContinuationOperands();
     ::mlir::MutableOperandRange getContinuationOperandsMutable();
@@ -856,7 +878,8 @@ def NativeSuspendJoinOp : ScheduleNativeOp<"suspend.join", [
 }
 
 def NativeSuspendChildrenOp : ScheduleNativeOp<"suspend.children", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface, WaitOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
   ]> {
@@ -915,7 +938,8 @@ def NativeTimeOp : ScheduleNativeOp<"time", [Pure]> {
   let assemblyFormat = "$time attr-dict";
 }
 def NativeProcessControlOp : ScheduleNativeOp<"process.control", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemWrite<SimSchedulerResource>,
                    MemRead<SimProcessResource>, MemWrite<SimProcessResource>]>
@@ -944,7 +968,8 @@ def NativeProcessControlOp : ScheduleNativeOp<"process.control", [
   let hasVerifier = 1;
 }
 def NativeControlBoundaryOp : ScheduleNativeOp<"control.boundary", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     MemoryEffects<[MemWrite<SimProcessResource>]>
   ]> {
   let summary = "register the resumable exit of a named block activation";
@@ -965,7 +990,8 @@ def NativeControlBoundaryOp : ScheduleNativeOp<"control.boundary", [
   let hasVerifier = 1;
 }
 def NativeTaskCallOp : ScheduleNativeOp<"task.call", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[
       MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
@@ -999,7 +1025,8 @@ def NativeTaskCallOp : ScheduleNativeOp<"task.call", [
   let hasVerifier = 1;
 }
 def NativeClassVirtualTaskCallOp : ScheduleNativeOp<"class.virtual_task_call", [
-    Terminator, DeclareOpInterfaceMethods<BranchOpInterface>,
+    Terminator, SuspensionOpInterface,
+    DeclareOpInterfaceMethods<BranchOpInterface>,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[
       MemRead<SimStorageResource>, MemWrite<SimStorageResource>,

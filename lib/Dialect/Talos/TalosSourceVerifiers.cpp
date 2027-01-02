@@ -44,7 +44,7 @@ static bool isLetSourceExpression(Operation &op) {
   return isa<SVLetFormalReferenceOp, SVSourceUnaryExpressionOp,
              SVSourceBinaryExpressionOp, SVSourceConditionalExpressionOp,
              SVSourceConcatenationOp>(op) ||
-         op.hasTrait<OpTrait::SemanticExpressionNode>();
+         op.hasTrait<talos::ir::OpTrait::SemanticExpressionNode>();
 }
 
 static LogicalResult verifyLetSourceExpression(Operation *op, Region &body,

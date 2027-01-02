@@ -30,6 +30,9 @@
 
 #include "talos/Dialect/Simulation/SimulationResources.h"
 #include "talos/Dialect/Simulation/SimulationTraits.h"
+#include "talos/Interfaces/LogicTransferInterface.h"
+#include "talos/Interfaces/ScheduleAttrInterfaces.h"
+#include "talos/Interfaces/SuspensionInterfaces.h"
 
 #define GET_OP_CLASSES
 #include "talos/Dialect/Simulation/SimulationOps.h.inc"

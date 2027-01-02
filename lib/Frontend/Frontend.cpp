@@ -12,6 +12,7 @@
 #include "talos/Frontend/Frontend.h"
 
 #include "SlangASTImporter.h"
+#include "talos/Dialect/Coverage/CoverageDialect.h"
 
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Verifier.h"

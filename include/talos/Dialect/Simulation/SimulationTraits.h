@@ -1,5 +1,4 @@
-//===- SimulationTraits.h - Simulation operation traits ----------*- C++
-//-*-===//
+//===- SimulationTraits.h - Simulation operation traits ---------*- C++ -*-===//
 
 #ifndef TALOS_DIALECT_SIMULATION_SIMULATIONTRAITS_H
 #define TALOS_DIALECT_SIMULATION_SIMULATIONTRAITS_H
@@ -12,7 +11,7 @@ namespace talos::sim::detail {
 ::mlir::LogicalResult verifyDesignLevel(::mlir::Operation *operation);
 } // namespace talos::sim::detail
 
-namespace mlir::OpTrait {
+namespace talos::sim::OpTrait {
 
 /// Marks a simulation operation that may allocate managed storage: a class
 /// object, string, container, reference path, or coverage instance. Where code
@@ -21,25 +20,22 @@ namespace mlir::OpTrait {
 /// when it repeats. Calls into compiled code are summarized separately.
 template <typename ConcreteType>
 class AllocatesManagedStorage
-    : public TraitBase<ConcreteType, AllocatesManagedStorage> {};
+    : public ::mlir::OpTrait::TraitBase<ConcreteType, AllocatesManagedStorage> {
+};
 
 /// Marks an operation that sits directly in a module or a design, if anywhere:
 /// a detached copy has no parent. Finding such operations therefore needs only
 /// the operations of module and design blocks, never those of a function body
 /// (talos::sim::forEachDesignOp).
 template <typename ConcreteType>
-class DesignLevel : public TraitBase<ConcreteType, DesignLevel> {
+class DesignLevel
+    : public ::mlir::OpTrait::TraitBase<ConcreteType, DesignLevel> {
 public:
-  static LogicalResult verifyTrait(Operation *operation) {
+  static ::mlir::LogicalResult verifyTrait(::mlir::Operation *operation) {
     return ::talos::sim::detail::verifyDesignLevel(operation);
   }
 };
 
-/// Marks a `simulation.suspend.*` operation: it ends an activation with a wait.
-/// The operation definitions derive it from the name.
-template <typename ConcreteType>
-class TypedSuspension : public TraitBase<ConcreteType, TypedSuspension> {};
-
-} // namespace mlir::OpTrait
+} // namespace talos::sim::OpTrait
 
 #endif // TALOS_DIALECT_SIMULATION_SIMULATIONTRAITS_H

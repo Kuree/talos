@@ -42,9 +42,13 @@ add_mlir_library(TalosSimulationIR
   TalosSimulationOpsIncGen
   TalosSimulationTypesIncGen
   TalosVPIObjectModelIncGen
+  TalosLogicTransferInterfaceIncGen
+  TalosScheduleAttrInterfacesIncGen
+  TalosSuspensionInterfacesIncGen
 
   LINK_LIBS PUBLIC
   TalosSupport
+  TalosInterfaces
   TalosCoverageIR
   TalosDPIIR
   TalosNativeIR

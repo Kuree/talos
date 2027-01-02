@@ -33,6 +33,7 @@ mlir_tablegen(TalosASTOps.h.inc -gen-op-decls
 mlir_tablegen(TalosASTOpDefs.cpp.inc -gen-op-defs
               --op-shard-count=${TALOS_OP_SHARD_COUNT})
 add_public_tablegen_target(TalosASTOpsIncGen)
+add_dependencies(TalosASTOpsIncGen TalosSemanticASTInterfaceIncGen)
 
 set(LLVM_TARGET_DEFINITIONS TalosDialect.td)
 mlir_tablegen(TalosDialect.h.inc -gen-dialect-decls
