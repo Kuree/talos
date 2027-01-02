@@ -9,6 +9,7 @@
 #include "PrepareCaptures.h"
 
 #include "Detail.h"
+#include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
@@ -322,18 +323,6 @@ struct BitComponents {
       netWidths[net.getId()] = *w;
       total += *w;
     }
-    auto find = [&](uint64_t v) {
-      parents.try_emplace(v, v);
-      uint64_t root = v;
-      while (parents.lookup(root) != root)
-        root = parents.lookup(root);
-      while (parents.lookup(v) != v) {
-        uint64_t next = parents.lookup(v);
-        parents[v] = root;
-        v = next;
-      }
-      return root;
-    };
     llvm::DenseSet<uint64_t> indexedFlat;
     auto connectOp = [&](auto op) {
       auto lhsBase = netBases.find(op.getLhsNetId());
@@ -354,9 +343,7 @@ struct BitComponents {
           connectedBits.push_back({op.getLhsNetId(), lo});
         if (indexedFlat.insert(rf).second)
           connectedBits.push_back({op.getRhsNetId(), ro});
-        uint64_t lr = find(lf), rr = find(rf);
-        if (lr != rr)
-          parents[std::max(lr, rr)] = std::min(lr, rr);
+        parents.unite(lf, rf);
       }
     };
     for (Operation &decl : inventory) {
@@ -403,15 +390,7 @@ struct BitComponents {
     auto base = netBases.find(netId);
     if (base == netBases.end() || offset >= netWidths.lookup(netId))
       return std::nullopt;
-    uint64_t v = base->second + offset;
-    auto it = parents.find(v);
-    if (it == parents.end())
-      return std::nullopt;
-    while (it->second != v) {
-      v = it->second;
-      it = parents.find(v);
-    }
-    return v;
+    return parents.lookupRoot(base->second + offset);
   }
 
   void collectRoots(BitRun run, llvm::DenseSet<uint64_t> &roots) const {
@@ -475,7 +454,7 @@ struct BitComponents {
 
   llvm::DenseMap<uint64_t, uint64_t> netBases;
   llvm::DenseMap<uint64_t, uint64_t> netWidths;
-  llvm::DenseMap<uint64_t, uint64_t> parents;
+  analysis::SparseDisjointSet<uint64_t> parents;
   SmallVector<std::pair<uint64_t, uint64_t>> connectedBits;
   llvm::DenseSet<uint64_t> supplyRoots;
 };

@@ -16,6 +16,7 @@
 #include "PrepareRandomFunctions.h"
 #include "PrepareTopology.h"
 #include "PrepareValidation.h"
+#include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/SourcePurityAnalysis.h"
 #include "talos/Dialect/SAIF/SAIFOps.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -270,21 +271,9 @@ void DesignPreparation::buildDesignShell() {
       }
     });
 
-    SmallVector<unsigned> parents;
-    parents.reserve(leaves.size());
-    for (unsigned id = 0; id != leaves.size(); ++id)
-      parents.push_back(id);
-    std::function<unsigned(unsigned)> find = [&](unsigned id) -> unsigned {
-      if (parents[id] == id)
-        return id;
-      return parents[id] = find(parents[id]);
-    };
-    auto join = [&](unsigned lhs, unsigned rhs) {
-      lhs = find(lhs);
-      rhs = find(rhs);
-      if (lhs != rhs)
-        parents[std::max(lhs, rhs)] = std::min(lhs, rhs);
-    };
+    analysis::DenseDisjointSet components(leaves.size());
+    auto find = [&](unsigned id) { return components.find(id); };
+    auto join = [&](unsigned lhs, unsigned rhs) { components.unite(lhs, rhs); };
     auto parseKnownIndex =
         [&](Operation *expression) -> std::optional<int64_t> {
       std::optional<StringRef> spelling =

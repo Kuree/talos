@@ -117,6 +117,22 @@ uint64_t getSimulationRegionCost(mlir::Region &region);
 /// invalidate.
 bool hasFrozenSchedule(sim::SimDesignOp design);
 
+/// One bit sub-interval of a loaded value consumed by downstream users.
+struct ConsumedBitRange {
+  uint64_t low;
+  uint64_t width;
+  bool twoStateOnly;
+};
+
+/// Return the bit sub-intervals of `loadedValue` (spanning `[baseLow,
+/// baseLow + fullWidth)` in its root storage/net) actually consumed by its
+/// users, together with whether each sub-interval is used only after two-state
+/// conversion (so X/Z transitions that leave converted bits unchanged cannot
+/// alter any consumer).
+mlir::SmallVector<ConsumedBitRange>
+collectConsumedBitRanges(mlir::Value loadedValue, uint64_t baseLow,
+                         uint64_t fullWidth);
+
 } // namespace talos::analysis
 
 #endif // TALOS_ANALYSIS_SIMULATIONANALYSIS_H

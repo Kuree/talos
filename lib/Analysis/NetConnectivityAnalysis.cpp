@@ -356,18 +356,6 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design,
     netBases[net.getId()] = total;
     total += *width;
   }
-  auto find = [&](uint64_t value) {
-    parents.try_emplace(value, value);
-    uint64_t root = value;
-    while (parents.lookup(root) != root)
-      root = parents.lookup(root);
-    while (parents.lookup(value) != value) {
-      uint64_t next = parents.lookup(value);
-      parents[value] = root;
-      value = next;
-    }
-    return root;
-  };
   struct DirectedConnection {
     uint64_t lhs;
     uint64_t rhs;
@@ -392,14 +380,11 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design,
       connectedByFlat.try_emplace(rhs,
                                   NetBit{connection.getRhsNetId(), rhsOffset});
       directedConnections.push_back({lhs, rhs, rhsDominates});
-      uint64_t lhsRoot = find(lhs);
-      uint64_t rhsRoot = find(rhs);
-      if (lhsRoot != rhsRoot)
-        parents[std::max(lhsRoot, rhsRoot)] = std::min(lhsRoot, rhsRoot);
+      parents.unite(lhs, rhs);
     }
   });
   for (const auto &[flat, bit] : connectedByFlat) {
-    components[find(flat)].push_back(bit);
+    components[parents.find(flat)].push_back(bit);
     connectedBits.push_back(bit);
   }
   llvm::sort(connectedBits);
@@ -409,7 +394,7 @@ NetConnectivityAnalysis::NetConnectivityAnalysis(sim::SimDesignOp design,
   // Partition each directed connection by its canonical component once.
   DenseMap<uint64_t, SmallVector<DirectedConnection>> connectionsByRoot;
   for (const DirectedConnection &connection : directedConnections)
-    connectionsByRoot[find(connection.lhs)].push_back(connection);
+    connectionsByRoot[parents.find(connection.lhs)].push_back(connection);
   for (const auto &[root, members] : components) {
     if (members.size() == 1) {
       dominance[root] = {NetDominanceKind::Isolated, members.front()};
@@ -481,15 +466,10 @@ ArrayRef<NetBit> NetConnectivityAnalysis::getComponent(NetBit bit) const {
   if (base == netBases.end() || width == netWidths.end() ||
       bit.offset >= width->second)
     return {};
-  uint64_t root = base->second + bit.offset;
-  auto parent = parents.find(root);
-  if (parent == parents.end())
+  std::optional<uint64_t> root = parents.lookupRoot(base->second + bit.offset);
+  if (!root)
     return {};
-  while (parent->second != root) {
-    root = parent->second;
-    parent = parents.find(root);
-  }
-  auto found = components.find(root);
+  auto found = components.find(*root);
   return found == components.end() ? ArrayRef<NetBit>()
                                    : ArrayRef<NetBit>(found->second);
 }
@@ -506,15 +486,10 @@ NetDominance NetConnectivityAnalysis::getDominance(NetBit bit) const {
     return {NetDominanceKind::Incomplete, bit};
   if (base == netBases.end())
     return {NetDominanceKind::Isolated, bit};
-  uint64_t root = base->second + bit.offset;
-  auto parent = parents.find(root);
-  if (parent == parents.end())
+  std::optional<uint64_t> root = parents.lookupRoot(base->second + bit.offset);
+  if (!root)
     return {NetDominanceKind::Isolated, bit};
-  while (parent->second != root) {
-    root = parent->second;
-    parent = parents.find(root);
-  }
-  auto found = dominance.find(root);
+  auto found = dominance.find(*root);
   return found == dominance.end()
              ? NetDominance{NetDominanceKind::Incomplete, bit}
              : found->second;
@@ -526,15 +501,10 @@ ArrayRef<NetBit> NetConnectivityAnalysis::getDominatingBits(NetBit bit) const {
   if (base == netBases.end() || width == netWidths.end() ||
       bit.offset >= width->second)
     return {};
-  uint64_t root = base->second + bit.offset;
-  auto parent = parents.find(root);
-  if (parent == parents.end())
+  std::optional<uint64_t> root = parents.lookupRoot(base->second + bit.offset);
+  if (!root)
     return {};
-  while (parent->second != root) {
-    root = parent->second;
-    parent = parents.find(root);
-  }
-  auto found = dominatingBits.find(root);
+  auto found = dominatingBits.find(*root);
   return found == dominatingBits.end() ? ArrayRef<NetBit>()
                                        : ArrayRef<NetBit>(found->second);
 }

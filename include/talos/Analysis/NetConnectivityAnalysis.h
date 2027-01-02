@@ -3,6 +3,8 @@
 #ifndef TALOS_ANALYSIS_NETCONNECTIVITYANALYSIS_H
 #define TALOS_ANALYSIS_NETCONNECTIVITYANALYSIS_H
 
+#include "talos/Analysis/GraphAlgorithms.h"
+
 #include "mlir/Pass/AnalysisManager.h"
 #include "mlir/Support/LLVM.h"
 
@@ -155,7 +157,7 @@ public:
 private:
   llvm::DenseMap<uint64_t, uint64_t> netBases;
   llvm::DenseMap<uint64_t, uint64_t> netWidths;
-  llvm::DenseMap<uint64_t, uint64_t> parents;
+  SparseDisjointSet<uint64_t> parents;
   mlir::SmallVector<NetBit> connectedBits;
   llvm::DenseMap<uint64_t, mlir::SmallVector<NetBit>> components;
   llvm::DenseMap<uint64_t, NetDominance> dominance;

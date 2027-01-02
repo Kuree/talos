@@ -81,5 +81,86 @@ computeStronglyConnectedComponents(
   return components;
 }
 
+/// Deterministic dense union-find over `[0, size)` using iterative path
+/// compression and minimum-index representatives.
+class DenseDisjointSet {
+public:
+  explicit DenseDisjointSet(unsigned size) : parents(size) {
+    for (unsigned index = 0; index != size; ++index)
+      parents[index] = index;
+  }
+
+  unsigned find(unsigned id) {
+    unsigned root = id;
+    while (parents[root] != root)
+      root = parents[root];
+    while (parents[id] != id) {
+      unsigned next = parents[id];
+      parents[id] = root;
+      id = next;
+    }
+    return root;
+  }
+
+  unsigned find(unsigned id) const {
+    while (parents[id] != id)
+      id = parents[id];
+    return id;
+  }
+
+  bool unite(unsigned lhs, unsigned rhs) {
+    unsigned lhsRoot = find(lhs);
+    unsigned rhsRoot = find(rhs);
+    if (lhsRoot == rhsRoot)
+      return false;
+    parents[std::max(lhsRoot, rhsRoot)] = std::min(lhsRoot, rhsRoot);
+    return true;
+  }
+
+private:
+  ::mlir::SmallVector<unsigned> parents;
+};
+
+/// Deterministic sparse union-find over arbitrary integer keys using iterative
+/// path compression and minimum-key representatives.
+template <typename Key> class SparseDisjointSet {
+public:
+  Key find(Key value) {
+    parents.try_emplace(value, value);
+    Key root = value;
+    while (parents.lookup(root) != root)
+      root = parents.lookup(root);
+    while (parents.lookup(value) != value) {
+      Key next = parents.lookup(value);
+      parents[value] = root;
+      value = next;
+    }
+    return root;
+  }
+
+  std::optional<Key> lookupRoot(Key value) const {
+    auto it = parents.find(value);
+    if (it == parents.end())
+      return std::nullopt;
+    while (it->second != value) {
+      value = it->second;
+      it = parents.find(value);
+    }
+    return value;
+  }
+
+  bool unite(Key lhs, Key rhs) {
+    Key lhsRoot = find(lhs);
+    Key rhsRoot = find(rhs);
+    if (lhsRoot == rhsRoot)
+      return false;
+    parents[std::max(lhsRoot, rhsRoot)] = std::min(lhsRoot, rhsRoot);
+    return true;
+  }
+
+private:
+  ::llvm::DenseMap<Key, Key> parents;
+};
+
 } // namespace talos::analysis
 #endif
