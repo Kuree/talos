@@ -34,11 +34,10 @@ SmallVector<unsigned, 2>
 getSelectAlternativeIndices(SelectLikeOpInterface select) {
   SmallVector<unsigned, 2> indices;
   Operation *op = select.getOperation();
-  Value condition = select.getCondition();
   Value trueValue = select.getTrueValue();
   Value falseValue = select.getFalseValue();
   for (auto [index, value] : llvm::enumerate(op->getOperands()))
-    if (value != condition && (value == trueValue || value == falseValue))
+    if (value == trueValue || value == falseValue)
       indices.push_back(index);
   return indices;
 }

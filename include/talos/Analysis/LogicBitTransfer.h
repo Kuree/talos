@@ -1,5 +1,4 @@
-//===- LogicBitTransfer.h - Shared four-state bit-lane transfers -*- C++
-//-*-===//
+//===- LogicBitTransfer.h - Shared bit-lane transfers ----------*- C++ -*-===//
 //
 // Stateless bit-lane routing helpers shared across four-state bit-mask
 // analyses (`LocalUnknownAnalysis`, `SteadyUnknownAnalysis`,
@@ -30,8 +29,8 @@ namespace talos::analysis::bits {
 std::optional<unsigned> getConstantShiftAmount(mlir::Value amount,
                                                unsigned width);
 
-/// Operand indices of the true/false alternatives of `select`, excluding the
-/// condition operand.
+/// Operand indices carrying the true or false alternatives of `select`
+/// (including any operand that aliases the condition value).
 llvm::SmallVector<unsigned, 2>
 getSelectAlternativeIndices(mlir::SelectLikeOpInterface select);
 

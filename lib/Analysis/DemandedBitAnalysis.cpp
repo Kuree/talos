@@ -162,11 +162,13 @@ public:
       // can order its operands differently or reuse a value in several roles.
       SmallVector<unsigned, 2> alternatives =
           bits::getSelectAlternativeIndices(select);
+      Value condition = select.getCondition();
       for (unsigned index = 0; index != op->getNumOperands(); ++index) {
-        if (llvm::is_contained(alternatives, index))
-          put(index, mask);
-        else
+        if (op->getOperand(index) == condition ||
+            !llvm::is_contained(alternatives, index))
           setToExitState(operands[index]);
+        else
+          put(index, mask);
       }
     } else if (auto resize = dyn_cast<sim::SimLogicResizeOp>(op)) {
       unsigned width = bitWidth(resize.getInput());
