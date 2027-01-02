@@ -44,7 +44,9 @@ jobs:
         run: |
           version=$(sed -n 's/^set(TALOS_LLVM_VERSION "\([0-9.]*\)")$/\1/p' cmake/LLVMVersion.cmake)
           test -n "$version"
-          python -m pip install "clang-format==${version}.*"
+          major=${version%%.*}
+          python -m pip install "clang-format==${version}.*" ||
+            python -m pip install "clang-format==${major}.*"
           clang-format --version
 
       - name: Check clang-format on changed C/C++ files
