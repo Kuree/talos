@@ -1022,8 +1022,14 @@ public:
                   .template getDefiningOp<sim::SimLogicConstantOp>();
           if (constant && constant.getUnknown().isZero())
             by = constant.getValue();
-          else if (!matchPattern(shift.getAmount(), m_ConstantInt(&by)))
-            return put(allOrNothing(!bits->isZero()));
+          else if (!matchPattern(shift.getAmount(), m_ConstantInt(&by))) {
+            // Logical shifts zero-fill vacated positions for any positive
+            // shift amount, while arithmetic right shift replicates the sign
+            // bit (IEEE 1800-2023 11.4.10).
+            return shift.getKind() == sim::ShiftKind::RightArith
+                       ? put(allOrNothing(!bits->isZero()))
+                       : everything();
+          }
           unsigned count = by.getActiveBits() > 32
                                ? *width
                                : std::min<uint64_t>(by.getZExtValue(), *width);
