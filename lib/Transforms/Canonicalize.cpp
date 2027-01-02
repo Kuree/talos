@@ -1,9 +1,11 @@
 //===- Canonicalize.cpp - Canonicalize reachable operations ---------------===//
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Rewrite/PatternApplicator.h"
 #include "talos/Support/ContextCache.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "talos/Transforms/Passes.h"
+#include "talos/Transforms/SimplifyArith.h"
 
 #include <mutex>
 
@@ -46,6 +48,8 @@ struct TalosCanonicalizePass final
         dialect->getCanonicalizationPatterns(owning);
       for (RegisteredOperationName operation : operations)
         operation.getCanonicalizationPatterns(owning, context);
+      if (context->getLoadedDialect<arith::ArithDialect>())
+        populatePoisonFreeArithPatterns(owning);
       cache->patterns =
           std::make_shared<FrozenRewritePatternSet>(std::move(owning));
       cache->dialects = dialects.size();

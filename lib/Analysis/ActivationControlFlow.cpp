@@ -20,6 +20,7 @@
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Transforms/GreedyRewrite.h"
+#include "talos/Transforms/SimplifyArith.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
@@ -108,6 +109,7 @@ LogicalResult canonicalizeActivationControlFlow(Operation *operation) {
   if (auto *simulation = operation->getContext()
                              ->getLoadedDialect<sim::TalosSimulationDialect>())
     simulation->getCanonicalizationPatterns(patterns);
+  talos::populatePoisonFreeArithPatterns(patterns);
   for (RegisteredOperationName name :
        operation->getContext()->getRegisteredOperations())
     if (name.getDialectNamespace() == "arith" ||

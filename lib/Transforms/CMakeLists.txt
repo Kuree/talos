@@ -1,6 +1,7 @@
 add_mlir_library(TalosTransforms
   Canonicalize.cpp
   GreedyRewrite.cpp
+  SimplifyArith.cpp
   ThreadConstantBranches.cpp
 
   DEPENDS
@@ -8,8 +9,11 @@ add_mlir_library(TalosTransforms
 
   LINK_LIBS PUBLIC
   TalosSupport
+  MLIRArithDialect
   MLIRControlFlowDialect
   MLIRControlFlowInterfaces
+  MLIRInferIntRangeCommon
+  MLIRInferIntRangeInterface
   MLIRIR
   MLIRLLVMDialect
   MLIRPass

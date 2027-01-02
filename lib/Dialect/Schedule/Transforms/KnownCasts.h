@@ -5,6 +5,7 @@
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
+#include "talos/Transforms/SimplifyArith.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -55,6 +56,7 @@ knownValuePatterns(mlir::MLIRContext *context) {
       operation.getCanonicalizationPatterns(patterns, context);
     }
   }
+  talos::populatePoisonFreeArithPatterns(patterns);
   return mlir::FrozenRewritePatternSet(std::move(patterns));
 }
 

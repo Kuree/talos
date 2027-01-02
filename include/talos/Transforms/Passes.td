@@ -9,14 +9,27 @@ def TalosCanonicalizePass : Pass<"talos-canonicalize"> {
   let summary = "Canonicalize reachable operations";
   let description = [{
     MLIR's canonicalizer, except that it skips the operations of unreachable
-    blocks, whose values can depend on themselves (see GreedyRewrite.h).
-    Identical blocks do not merge: that would turn references to different
-    storage into block arguments.
+    blocks, whose values can depend on themselves (see GreedyRewrite.h), and
+    includes Talos's poison-free `arith` boolean identities. Identical blocks
+    do not merge: that would turn references to different storage into block
+    arguments.
   }];
   let options = [
     Option<"topDown", "top-down", "bool", /*default=*/"true",
            "Seed the worklist in general top-down order">
   ];
+}
+
+def TalosSimplifyArithPass : Pass<"talos-simplify-arith"> {
+  let summary = "Simplify poison-free i1 and bitwise arith expressions";
+  let description = [{
+    Applies i1 select-to-logic, i1/extended comparison, absorption, complement
+    absorption, and De Morgan identities on `arith` operations under Talos's
+    poison-free total-arithmetic invariant (IEEE 1800-2023 operators produce no
+    poison). Kept out of `TalosSimulationDialect::getCanonicalizationPatterns`
+    so upstream `--canonicalize` remains sound on arbitrary `arith` IR.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
 }
 
 def TalosThreadConstantBranchesPass

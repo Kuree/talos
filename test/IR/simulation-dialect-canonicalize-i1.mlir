@@ -1,10 +1,17 @@
-// RUN: talos-opt %s --canonicalize="test-convergence=true" --cse -o %t
+// RUN: talos-opt %s --talos-canonicalize --cse -o %t
 // RUN: FileCheck %s < %t
-// RUN: talos-opt %t --canonicalize="test-convergence=true" --cse -o %t.twice
+// RUN: talos-opt %t --talos-canonicalize --cse -o %t.twice
 // RUN: diff %t %t.twice
+// RUN: talos-opt %s --talos-simplify-arith | FileCheck %s --check-prefix=SIMPLIFY
+// RUN: talos-opt %s --canonicalize="test-convergence=true" | FileCheck %s --check-prefix=UPSTREAM
 
-// Parsing a simulation type loads the dialect, whose canonicalizer registers
-// these i1 arith identities (upstream arith leaves them).
+// Loading the simulation dialect must not register poison-assuming arith
+// rewrites on upstream --canonicalize.
+// UPSTREAM-LABEL: func.func @i1_selects(
+// UPSTREAM: arith.select %arg0, %true, %arg1 : i1
+// SIMPLIFY-LABEL: func.func @i1_selects(
+// SIMPLIFY-NOT: arith.select
+// SIMPLIFY: arith.ori %arg0, %arg1 : i1
 func.func private @load_simulation_dialect(!simulation.logic<1>)
 
 // i1 arith identities registered on the simulation dialect (upstream arith

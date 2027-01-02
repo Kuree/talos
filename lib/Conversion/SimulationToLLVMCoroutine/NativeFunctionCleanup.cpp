@@ -13,6 +13,7 @@
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Transforms/GreedyRewrite.h"
+#include "talos/Transforms/SimplifyArith.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Dominance.h"
@@ -38,6 +39,7 @@ public:
       dialect->getCanonicalizationPatterns(owning);
     for (RegisteredOperationName operation : context->getRegisteredOperations())
       operation.getCanonicalizationPatterns(owning, context);
+    talos::populatePoisonFreeArithPatterns(owning);
     patterns = std::make_shared<FrozenRewritePatternSet>(std::move(owning));
     return success();
   }
