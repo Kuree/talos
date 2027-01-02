@@ -100,11 +100,12 @@ def strip_cmake_comments(text: str) -> str:
 sim_transforms_cmake = source / "lib/Dialect/Simulation/Transforms/CMakeLists.txt"
 if sim_transforms_cmake.is_file():
     text = strip_cmake_comments(sim_transforms_cmake.read_text(encoding="utf-8"))
-    if re.search(r"\bTalosScheduleTransforms\b", text):
-        errors.append(
-            "lib/Dialect/Simulation/Transforms/CMakeLists.txt: "
-            "must not link TalosScheduleTransforms"
-        )
+    for forbidden in ("TalosScheduleTransforms", "TalosSimulationToSchedule", "TalosIR"):
+        if re.search(rf"\b{forbidden}\b", text):
+            errors.append(
+                f"lib/Dialect/Simulation/Transforms/CMakeLists.txt: "
+                f"must not link {forbidden}"
+            )
 
 transforms_cmake = source / "lib/Transforms/CMakeLists.txt"
 if transforms_cmake.is_file():

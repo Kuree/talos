@@ -4,7 +4,6 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
-#include "talos/Dialect/Talos/TalosOps.h"
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
@@ -27,7 +26,6 @@ namespace talos {
 namespace {
 
 namespace sim = ::talos::sim;
-namespace semantic = ::talos::ir;
 
 /// Symbol DCE may remove every implementation of an unreachable virtual
 /// family. Renumber the surviving families densely within each inheritance
@@ -87,7 +85,7 @@ void compactPreparedVirtualSlots(sim::SimDesignOp design) {
         remapped[findRoot(method.getOwner())].lookup(*method.getSlot())));
   }
 
-  design.walk([&](semantic::SVCallExpressionOp call) {
+  design.walk([&](Operation *call) {
     auto slot = sim::get<sim::metadata::ClassSlot>(call);
     auto reference = sim::get<sim::metadata::ClassMethod>(call);
     auto found = reference ? methods.find(reference.getValue()) : methods.end();

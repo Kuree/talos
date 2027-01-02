@@ -16,6 +16,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   MarkContributionMirrors.cpp
   MarkStateOnlyWaits.cpp
   PrivateArgumentCopies.cpp
+  ProcessCleanup.cpp
   PruneAssignedContainers.cpp
   PruneOwnUpdateWaits.cpp
   PruneVPIInventory.cpp
@@ -39,10 +40,9 @@ add_mlir_dialect_library(TalosSimulationTransforms
   TalosSimulationPassIncGen
 
   LINK_LIBS PUBLIC
-  TalosSimulationToSchedule
-  TalosIR
   TalosSimulationAnalysis
   TalosSimulationIR
+  TalosTransforms
   TalosSolver
   MLIRAnalysis
   MLIRArithDialect

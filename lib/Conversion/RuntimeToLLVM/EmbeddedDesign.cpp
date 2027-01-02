@@ -1,7 +1,6 @@
 //===- EmbeddedDesign.cpp - Materialize embedded simulation design --------===//
 
 #include "talos/Analysis/DPIEffectAnalysis.h"
-#include "talos/Analysis/ManagedCollectionAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Conversion/RuntimeToLLVM.h"

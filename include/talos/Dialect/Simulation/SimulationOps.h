@@ -126,6 +126,9 @@ materializeKnownZero(::mlir::OpBuilder &builder, ::mlir::Location location,
 
 /// Whether an operation transfers execution to a scheduler continuation.
 bool isSuspensionOp(::mlir::Operation *operation);
+/// Whether an operation is a simulation-level suspending terminator that ends
+/// a compute-graph fragment and resumes a continuation.
+bool isSuspensionTerminator(::mlir::Operation *operation);
 /// Whether an operation is a `simulation.suspend.*` wait: a suspension other
 /// than a task call, process control or a control boundary.
 bool isTypedSuspensionOp(::mlir::Operation *operation);

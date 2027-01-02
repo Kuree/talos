@@ -57,6 +57,15 @@ bool isTypedSuspensionOp(Operation *operation) {
   return operation->hasTrait<OpTrait::TypedSuspension>();
 }
 
+bool isSuspensionTerminator(Operation *operation) {
+  return isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
+             SimSuspendEdgeIffOp, SimSuspendAnyOp, SimSuspendEventOp,
+             SimSuspendEventOrderOp, SimSuspendMailboxOp, SimSuspendSemaphoreOp,
+             SimSuspendForeverOp, SimSuspendAwaitOp, SimSuspendJoinOp,
+             SimSuspendChildrenOp, SimSuspendObserveOp, SimTaskCallOp,
+             SimClassVirtualTaskCallOp, SimProcessControlOp>(operation);
+}
+
 bool isSuspensionOp(Operation *operation) {
   return isTypedSuspensionOp(operation) ||
          isa<SimTaskCallOp, SimClassVirtualTaskCallOp, SimProcessControlOp,

@@ -9,7 +9,6 @@
 
 #include "talos/Analysis/ActivationControlFlow.h"
 #include "talos/Analysis/WaitCoverage.h"
-#include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 
@@ -41,8 +40,6 @@ namespace talos {
 #include "talos/Dialect/Simulation/Transforms/Passes.h.inc"
 
 namespace {
-
-using namespace talos::simlowering;
 
 /// The blocks that a process runs between two waits.
 struct Visit {
@@ -364,7 +361,8 @@ public:
       // count (IEEE 1800-2023 9.4.5) resumes its own process with values
       // live across it.
       auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(op);
-      if ((isSuspensionTerminator(op) || isa<sim::SimControlBoundaryOp>(op) ||
+      if ((sim::isSuspensionTerminator(op) ||
+           isa<sim::SimControlBoundaryOp>(op) ||
            (clocks && clocks.getRepeatEvent())) &&
           !(function.getEntryKind() == sim::EntryKind::Function &&
             isa<sim::SimProcessControlOp>(op)))
@@ -571,7 +569,7 @@ public:
           llvm::any_of(continuation->getPredecessors(), [&](Block *block) {
             Operation *terminator = block->getTerminator();
             return terminator != suspension &&
-                   isSuspensionTerminator(terminator);
+                   sim::isSuspensionTerminator(terminator);
           });
       auto *resume = new Block;
       function.getBody().getBlocks().insert(Region::iterator(continuation),

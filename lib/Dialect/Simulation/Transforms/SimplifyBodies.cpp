@@ -26,11 +26,11 @@
 #include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
-#include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/Transforms/ProcessCleanup.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -892,7 +892,7 @@ struct TalosSimSimplifyBodiesPass
       promotePrivateReductions(design);
       promotePrivateAggregates(design);
       removeUnusedControlActivations(design);
-      simlowering::removeEffectFreeProcesses(design);
+      sim::removeEffectFreeProcesses(design);
     }
     // Promotion and forwarding rewrite storage and function bodies, never
     // drivers or nets, so the driver index above still serves every function.

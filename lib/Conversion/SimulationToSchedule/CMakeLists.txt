@@ -12,6 +12,7 @@ add_mlir_library(TalosSimulationToSchedule
   LINK_LIBS PUBLIC
   TalosSimulationAnalysis
   TalosSimulationIR
+  TalosSimulationTransforms
   TalosScheduleIR
   MLIRArithDialect
   MLIRControlFlowDialect

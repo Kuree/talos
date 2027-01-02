@@ -2,7 +2,7 @@
 
 #include "EliminateDeadBoundaries.h"
 #include "talos/Analysis/ParallelWalk.h"
-#include "talos/Conversion/SimulationToSchedule/Utils.h"
+#include "talos/Analysis/SimulationCFG.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Support/OperationAttributes.h"
 
@@ -28,8 +28,6 @@ namespace talos {
 #include "talos/Dialect/Simulation/Transforms/Passes.h.inc"
 
 namespace {
-
-using namespace talos::simlowering;
 
 struct BoundarySite {
   Operation *operation;
@@ -625,7 +623,7 @@ void BoundaryEliminator::classifyPurity() {
     PurityObservation &observation = observations[index];
     if (function.isExternal() ||
         function.getEntryKind() != sim::EntryKind::Function ||
-        !getReexecutingBlocks(function).empty())
+        !analysis::getReexecutingBlocks(function).empty())
       return;
     observation.locallyDiscardable = true;
     walkFunctionBody(function, [&](Operation *operation) {
