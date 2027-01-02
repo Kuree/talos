@@ -42,6 +42,7 @@ void registerAllAnalysisTestPasses() {
   registerProcessWriteAnalysisTestPass();
   registerRandomProgramTestPass();
   registerRedundantWakeupAnalysisTestPass();
+  registerSimulationCallGraphTestPass();
   registerSimulationCopyProcessAnalysisTestPass();
   registerSimulationEffectAnalysisTestPass();
   registerSimulationProcessFrameAnalysisTestPass();

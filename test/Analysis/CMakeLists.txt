@@ -36,6 +36,7 @@ add_mlir_library(TalosAnalysisTestPasses
   RandomProgramTestPass.cpp
   RedundantWakeupAnalysisTestPass.cpp
   RegisterAnalysisTestPasses.cpp
+  SimulationCallGraphTestPass.cpp
   SimulationCopyProcessAnalysisTestPass.cpp
   SimulationEffectAnalysisTestPass.cpp
   SimulationProcessFrameAnalysisTestPass.cpp

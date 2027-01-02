@@ -43,6 +43,7 @@ void registerNativeStateLayoutAnalysisTestPass();
 void registerProcessWriteAnalysisTestPass();
 void registerRandomProgramTestPass();
 void registerRedundantWakeupAnalysisTestPass();
+void registerSimulationCallGraphTestPass();
 void registerSimulationCopyProcessAnalysisTestPass();
 void registerSimulationEffectAnalysisTestPass();
 void registerSimulationProcessFrameAnalysisTestPass();

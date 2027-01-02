@@ -1,6 +1,7 @@
 //===- CombinationalDependencyAnalysis.cpp - Statement dependencies ===//
 #include "talos/Analysis/CombinationalDependencyAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Analysis/SimulationCallGraph.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -217,9 +218,8 @@ CombinationalDependencyAnalysis::CombinationalDependencyAnalysis(
     sim::SimDesignOp design) {
   HandleDataflowAnalysis handles(design);
   SymbolTable symbols(design);
+  SimulationCallGraph callGraph(design);
   llvm::MapVector<Operation *, Function> functions;
-  SmallVector<Operation *> callNodes;
-  DenseMap<Operation *, SmallVector<Operation *>> callEdges;
   for (auto function : design.getBody().getOps<sim::SimFuncOp>()) {
     Function info;
     info.operation = function;
@@ -235,28 +235,26 @@ CombinationalDependencyAnalysis::CombinationalDependencyAnalysis(
       if (auto call = dyn_cast<sim::SimCallOp>(op)) {
         auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee());
         info.calls.push_back({call, callee});
-        if (callee)
-          callEdges[function].push_back(callee);
       }
     });
     normalize(info.local.accesses);
     functions.try_emplace(function, std::move(info));
-    callNodes.push_back(function);
   }
-  DenseMap<Operation *, unsigned> functionOrder, callComponent;
-  for (auto [index, function] : llvm::enumerate(callNodes))
-    functionOrder[function] = index;
-  auto callSCCs = computeStronglyConnectedComponents<Operation *>(
-      callNodes, callEdges, [&](Operation *a, Operation *b) {
-        return functionOrder.lookup(a) < functionOrder.lookup(b);
-      });
+  DenseMap<unsigned, unsigned> callComponent;
+  auto callSCCs = callGraph.computeSCCs(CallEdgeDirect);
   for (auto [index, component] : llvm::enumerate(callSCCs))
-    for (Operation *member : component)
+    for (unsigned member : component)
       callComponent[member] = index;
-  for (auto &[op, function] : functions)
-    for (Call &call : function.calls)
-      call.recursive = call.callee && callComponent.lookup(op) ==
-                                          callComponent.lookup(call.callee);
+  for (auto &[op, function] : functions) {
+    std::optional<unsigned> callerIdx = callGraph.getFunctionIndex(op);
+    for (Call &call : function.calls) {
+      std::optional<unsigned> calleeIdx =
+          call.callee ? callGraph.getFunctionIndex(call.callee) : std::nullopt;
+      call.recursive =
+          callerIdx && calleeIdx &&
+          callComponent.lookup(*callerIdx) == callComponent.lookup(*calleeIdx);
+    }
+  }
 
   DataFlowSolver solver;
   solver.load<SummaryDataflow>(functions);

@@ -55,6 +55,7 @@ add_mlir_library(TalosSimulationAnalysis
   SimulationScheduleAnalysis.cpp
   SimulationAnalysis.cpp
   SimulationCFG.cpp
+  SimulationCallGraph.cpp
   SimulationStorageAnalysis.cpp
   SimulationVPIAnalysis.cpp
   StaticSpecializationAnalysis.cpp

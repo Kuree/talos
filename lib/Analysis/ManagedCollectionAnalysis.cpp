@@ -3,13 +3,11 @@
 #include "talos/Analysis/ManagedCollectionAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 
-#include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/SimulationCallGraph.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
-#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
-#include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/SCCIterator.h"
@@ -97,8 +95,7 @@ bool carriesManagedValues(Type type) {
 }
 
 bool isForeignEntry(sim::SimFuncOp function) {
-  return dpi::has<dpi::Export>(function) ||
-         dpi::has<dpi::ExportBridge>(function);
+  return isDPIExportEntry(function, /*includeBridge=*/true);
 }
 
 /// A call into compiled code: a function, method, or DPI import call, or a
@@ -165,108 +162,24 @@ struct CallGraph {
 };
 
 void CallGraph::build(Operation *root) {
-  sim::forEachDesignOp(root, [&](sim::SimFuncOp function) {
-    indices[function] = functions.size();
+  SimulationCallGraph simGraph(root);
+  ArrayRef<sim::SimFuncOp> graphFunctions = simGraph.getFunctions();
+  functions.reserve(graphFunctions.size());
+  for (unsigned index = 0; index != graphFunctions.size(); ++index) {
+    sim::SimFuncOp function = graphFunctions[index];
+    indices[function] = index;
     functions.push_back({function});
-  });
-  SmallVector<unsigned> foreignEntries;
-  for (auto [index, info] : llvm::enumerate(functions))
-    if (isForeignEntry(info.function))
-      foreignEntries.push_back(index);
+  }
 
-  SymbolTableCollection symbols;
-  DenseMap<Operation *, std::unique_ptr<ClassDispatchAnalysis>> dispatches;
-  auto dispatchFor = [&](Operation *operation) -> ClassDispatchAnalysis * {
-    auto design = operation->getParentOfType<sim::SimDesignOp>();
-    if (!design)
-      return nullptr;
-    std::unique_ptr<ClassDispatchAnalysis> &dispatch = dispatches[design];
-    if (!dispatch)
-      dispatch = std::make_unique<ClassDispatchAnalysis>(design);
-    return dispatch.get();
-  };
-  auto functionIndex =
-      [&](Operation *user,
-          FlatSymbolRefAttr symbol) -> std::optional<unsigned> {
-    auto callee = symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(user, symbol);
-    if (!callee || callee.isExternal())
-      return std::nullopt;
-    auto found = indices.find(callee);
-    if (found == indices.end())
-      return std::nullopt;
-    return found->second;
-  };
-  // The implementations a dispatch may select, or nullopt when the closed
-  // hierarchy does not account for the receiver.
-  auto dispatchTargets =
-      [&](Operation *call, Value receiver, uint64_t slot, uint64_t signature,
-          bool isTask) -> std::optional<SmallVector<unsigned>> {
-    ClassDispatchAnalysis *dispatch = dispatchFor(call);
-    auto type = dyn_cast<sim::ClassHandleType>(receiver.getType());
-    sim::SimClassDeclOp staticClass =
-        dispatch && type ? dispatch->lookup(type) : sim::SimClassDeclOp();
-    if (!staticClass)
-      return std::nullopt;
-    SmallVector<unsigned> targets;
-    for (sim::SimClassMethodDeclOp method : dispatch->compatibleImplementations(
-             staticClass, slot, signature, isTask)) {
-      std::optional<unsigned> target =
-          functionIndex(method, method.getImplementationAttr());
-      if (!target)
-        return std::nullopt;
-      targets.push_back(*target);
-    }
-    if (targets.empty())
-      return std::nullopt;
-    return targets;
-  };
-  auto resolve = [&](Operation *operation) -> std::optional<CallSite> {
-    CallSite call{operation};
-    auto setTargets = [&](std::optional<SmallVector<unsigned>> targets) {
-      if (targets)
-        call.callees = std::move(*targets);
-      else
-        call.unresolved = true;
-    };
-    auto setTarget = [&](std::optional<unsigned> target) {
-      if (target)
-        call.callees.push_back(*target);
-      else
-        call.unresolved = true;
-    };
-    if (auto direct = dyn_cast<sim::SimCallOp>(operation)) {
-      setTarget(functionIndex(direct, direct.getCalleeAttr()));
-    } else if (auto method = dyn_cast<sim::SimClassDirectCallOp>(operation)) {
-      setTarget(functionIndex(method, method.getCalleeAttr()));
-    } else if (auto dispatch =
-                   dyn_cast<sim::SimClassVirtualCallOp>(operation)) {
-      setTargets(dispatchTargets(dispatch, dispatch.getReceiver(),
-                                 dispatch.getSlot(), dispatch.getSignatureId(),
-                                 /*isTask=*/false));
-    } else if (auto dispatch = dyn_cast<schedule::NativeSynchronousClassCallOp>(
-                   operation)) {
-      setTargets(dispatchTargets(dispatch, dispatch.getReceiver(),
-                                 dispatch.getSlot(), dispatch.getSignatureId(),
-                                 /*isTask=*/true));
-    } else if (auto dpi = dyn_cast<sim::SimDPICallOp>(operation)) {
-      if (dpi.getIsContext())
-        call.callees = foreignEntries;
-    } else if (auto task = dyn_cast<sim::SimTaskCallOp>(operation)) {
-      setTarget(functionIndex(task, task.getCalleeAttr()));
-    } else if (auto task =
-                   dyn_cast<sim::SimClassVirtualTaskCallOp>(operation)) {
-      setTargets(dispatchTargets(task, task.getReceiver(), task.getSlot(),
-                                 task.getSignatureId(), /*isTask=*/true));
-    } else {
-      return std::nullopt;
-    }
-    return call;
-  };
-
-  IndexGraph calls(functions.size());
-  for (auto [index, info] : llvm::enumerate(functions)) {
+  for (unsigned index = 0; index != functions.size(); ++index) {
+    FunctionInfo &info = functions[index];
     if (info.function.isExternal())
       continue;
+    DenseMap<Operation *, const SimulationCallGraph::CallSite *> callSiteMap;
+    for (const SimulationCallGraph::CallSite &site :
+         simGraph.getCallSites(index))
+      if ((site.kind & CallEdgeAllCalls) != 0)
+        callSiteMap[site.operation] = &site;
     Region &body = info.function.getBody();
     DenseMap<Block *, unsigned> blockIndices;
     for (Block &block : body)
@@ -277,16 +190,19 @@ void CallGraph::build(Operation *root) {
       for (Operation &operation : block) {
         BodyOperation &entry = operations.emplace_back();
         entry.operation = &operation;
-        operation.walk([&, &info = info, &index = index](Operation *nested) {
+        operation.walk([&](Operation *nested) {
           if (isa<sim::SimGCSafepointOp>(nested))
             info.polls = true;
           if (mayAllocateManagedStorage(nested))
             entry.allocates = true;
-          if (std::optional<CallSite> call = resolve(nested)) {
-            for (unsigned callee : call->callees)
-              calls.addEdge(index, callee);
+          if (const SimulationCallGraph::CallSite *site =
+                  callSiteMap.lookup(nested)) {
+            CallSite call{site->operation,
+                          SmallVector<unsigned>(site->callees.begin(),
+                                                site->callees.end()),
+                          site->unresolved};
             entry.calls.push_back(info.calls.size());
-            info.calls.push_back(std::move(*call));
+            info.calls.push_back(std::move(call));
           }
         });
         info.allocates |= entry.allocates;
@@ -303,25 +219,17 @@ void CallGraph::build(Operation *root) {
 
   // A call re-enters its caller when a callee shares the caller's strongly
   // connected component of the call graph.
-  llvm::BitVector recursive = calls.cyclicNodes();
   SmallVector<unsigned> component(functions.size());
-  {
-    unsigned next = 0;
-    DenseMap<IndexGraph::Node *, unsigned> nodeIndices;
-    for (auto [index, node] : llvm::enumerate(calls.nodes))
-      nodeIndices[node.get()] = index;
-    for (auto scc = llvm::scc_begin(&calls); !scc.isAtEnd(); ++scc, ++next)
-      for (IndexGraph::Node *node : *scc)
-        if (node != calls.nodes.back().get())
-          component[nodeIndices.lookup(node)] = next;
-  }
-  for (auto [index, info] : llvm::enumerate(functions))
-    for (CallSite &call : info.calls)
+  for (auto [compIdx, members] :
+       llvm::enumerate(simGraph.computeSCCs(CallEdgeAllCalls)))
+    for (unsigned member : members)
+      component[member] = compIdx;
+  for (unsigned index = 0; index != functions.size(); ++index)
+    for (CallSite &call : functions[index].calls)
       call.reentrant =
           call.unresolved ||
           llvm::any_of(call.callees, [&, caller = index](unsigned callee) {
-            return recursive.test(caller) &&
-                   component[callee] == component[caller];
+            return component[callee] == component[caller];
           });
 }
 

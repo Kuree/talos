@@ -3,6 +3,7 @@
 #include "talos/Analysis/EvaluationStorageAnalysis.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
+#include "talos/Analysis/SimulationCallGraph.h"
 
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
@@ -359,24 +360,18 @@ EvaluationStorageAnalysis::resolve(Operation *operation) {
       result.functions.push_back(function);
   };
   auto addMethods = [&](auto call) {
-    // A null handle has an error of its own before any method runs (8.4).
-    if (call.getReceiver().template getDefiningOp<sim::SimClassNullOp>())
-      return;
     constexpr bool isTask =
         std::is_same_v<decltype(call), sim::SimClassVirtualTaskCallOp>;
-    auto addMethod = [&](sim::SimClassMethodDeclOp method) {
-      if (!method || method.getIsPure() || method.getIsTask() != isTask ||
-          !method.getImplementation() ||
-          method.getSignatureId() != call.getSignatureId())
-        result.incomplete = true;
-      else
-        add(index.symbols.lookup<sim::SimFuncOp>(*method.getImplementation()));
-    };
-    for (sim::SimClassMethodDeclOp method :
-         index.getDispatch().compatibleImplementations(
-             index.getDispatch().lookup(call.getReceiver().getType()),
-             call.getSlot(), call.getSignatureId(), isTask, &result.incomplete))
-      addMethod(method);
+    ResolvedCallTargets resolved = resolveVirtualDispatchTargets(
+        call, call.getReceiver(), call.getSlot(), call.getSignatureId(), isTask,
+        &index.getDispatch(),
+        [&](Operation *, FlatSymbolRefAttr sym) {
+          return index.symbols.lookup<sim::SimFuncOp>(sym.getValue());
+        },
+        /*skipNullReceiver=*/true, /*checkMethodSignature=*/true,
+        /*trackIncomplete=*/true);
+    result.functions.append(resolved.callees.begin(), resolved.callees.end());
+    result.incomplete |= resolved.unresolved;
   };
   llvm::TypeSwitch<Operation *>(operation)
       .Case<sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(

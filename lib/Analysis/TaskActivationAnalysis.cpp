@@ -3,6 +3,7 @@
 #include "talos/Analysis/TaskActivationAnalysis.h"
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Analysis/SimulationAnalysis.h"
+#include "talos/Analysis/SimulationCallGraph.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -401,7 +402,8 @@ TaskActivationAnalysis::TaskActivationAnalysis(
       }
     });
     enables[function] = summary.enabled;
-    if (dpi::has<dpi::Export>(function) || dpi::has<dpi::ExportBody>(function))
+    if (isDPIExportEntry(function, /*includeBridge=*/false) ||
+        dpi::has<dpi::ExportBody>(function))
       subroutines.exports.insert(function);
   }
   // Class methods, declared before or after native lowering. Class tasks have
