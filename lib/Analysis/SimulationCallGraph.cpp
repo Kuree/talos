@@ -23,8 +23,8 @@ bool isDPIExportEntry(sim::SimFuncOp function, bool includeBridge) {
 }
 
 ResolvedCallTargets resolveVirtualDispatchTargets(
-    Operation *call, Value receiver, uint64_t slot, uint64_t signatureId,
-    bool isTask, ClassDispatchAnalysis *dispatch,
+    Value receiver, uint64_t slot, uint64_t signatureId, bool isTask,
+    ClassDispatchAnalysis *dispatch,
     llvm::function_ref<sim::SimFuncOp(Operation *, FlatSymbolRefAttr)>
         lookupFunction,
     bool skipNullReceiver, bool checkMethodSignature, bool trackIncomplete) {
@@ -110,9 +110,13 @@ void SimulationCallGraph::build(Operation *root,
   sim::forEachDesignOp(root, [&](sim::SimClassMethodDeclOp method) {
     if (!method.getSignatureId() || !method.getImplementationAttr())
       return;
+    auto design = method->getParentOfType<sim::SimDesignOp>();
+    if (!design)
+      return;
     if (std::optional<unsigned> idx =
             indexOf(lookupFunction(method, method.getImplementationAttr())))
-      signatureFamilies[*method.getSignatureId()].push_back(*idx);
+      signatureFamilies[{design.getOperation(), *method.getSignatureId()}]
+          .push_back(*idx);
   });
 
   DenseMap<Operation *, std::unique_ptr<ClassDispatchAnalysis>> ownedDispatches;
@@ -142,8 +146,8 @@ void SimulationCallGraph::build(Operation *root,
                           uint64_t signatureId, bool isTask) {
       site.kind = kind;
       ResolvedCallTargets resolved = resolveVirtualDispatchTargets(
-          op, receiver, slot, signatureId, isTask, dispatchFor(op),
-          lookupFunction, /*skipNullReceiver=*/false,
+          receiver, slot, signatureId, isTask, dispatchFor(op), lookupFunction,
+          /*skipNullReceiver=*/false,
           /*checkMethodSignature=*/false, /*trackIncomplete=*/false);
       site.unresolved = resolved.unresolved;
       for (sim::SimFuncOp callee : resolved.callees) {
@@ -203,8 +207,9 @@ SimulationCallGraph::getFunctionIndex(Operation *function) const {
 }
 
 ArrayRef<unsigned>
-SimulationCallGraph::getSignatureFamily(uint64_t signatureId) const {
-  auto found = signatureFamilies.find(signatureId);
+SimulationCallGraph::getSignatureFamily(sim::SimDesignOp design,
+                                        uint64_t signatureId) const {
+  auto found = signatureFamilies.find({design.getOperation(), signatureId});
   if (found == signatureFamilies.end())
     return {};
   return found->second;
@@ -247,13 +252,15 @@ SmallVector<Operation *> SimulationCallGraph::getCallerClosure(
         worklist.push_back(*idx);
   }
   SmallVector<Operation *> reachingCalls;
+  DenseSet<Operation *> seenCalls;
   while (!worklist.empty()) {
     unsigned current = worklist.pop_back_val();
     auto found = reverse.find(current);
     if (found == reverse.end())
       continue;
     for (auto [callerIdx, callOp] : found->second) {
-      reachingCalls.push_back(callOp);
+      if (seenCalls.insert(callOp).second)
+        reachingCalls.push_back(callOp);
       if (seen.insert(callerIdx).second)
         worklist.push_back(callerIdx);
     }

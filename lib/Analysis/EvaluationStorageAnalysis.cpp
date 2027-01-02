@@ -363,7 +363,7 @@ EvaluationStorageAnalysis::resolve(Operation *operation) {
     constexpr bool isTask =
         std::is_same_v<decltype(call), sim::SimClassVirtualTaskCallOp>;
     ResolvedCallTargets resolved = resolveVirtualDispatchTargets(
-        call, call.getReceiver(), call.getSlot(), call.getSignatureId(), isTask,
+        call.getReceiver(), call.getSlot(), call.getSignatureId(), isTask,
         &index.getDispatch(),
         [&](Operation *, FlatSymbolRefAttr sym) {
           return index.symbols.lookup<sim::SimFuncOp>(sym.getValue());

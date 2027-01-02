@@ -227,8 +227,9 @@ APInt demandResizeBits(const APInt &resultDemand, unsigned inputWidth,
 APInt demandRightShiftBits(const APInt &resultDemand, unsigned count,
                            bool isArith) {
   unsigned width = resultDemand.getBitWidth();
-  APInt input = resultDemand.shl(count);
-  if (isArith && count > 0 && !resultDemand.lshr(width - count).isZero())
+  unsigned shift = std::min(count, width);
+  APInt input = resultDemand.shl(shift);
+  if (isArith && shift > 0 && !resultDemand.lshr(width - shift).isZero())
     input.setSignBit();
   return input;
 }
@@ -239,7 +240,7 @@ demandConcatBits(const APInt &resultDemand, ArrayRef<unsigned> partWidths) {
   SmallVector<APInt> result;
   result.reserve(partWidths.size());
   for (unsigned width : partWidths) {
-    if (width > high)
+    if (width == 0 || width > high)
       return std::nullopt;
     high -= width;
     result.push_back(resultDemand.extractBits(width, high));
@@ -253,7 +254,8 @@ std::optional<std::pair<APInt, APInt>>
 demandInsertBits(const APInt &resultDemand, unsigned replacementWidth,
                  unsigned lowBit) {
   unsigned width = resultDemand.getBitWidth();
-  if (replacementWidth > width || lowBit > width - replacementWidth)
+  if (replacementWidth == 0 || replacementWidth > width ||
+      lowBit > width - replacementWidth)
     return std::nullopt;
   APInt base = resultDemand;
   base.clearBits(lowBit, lowBit + replacementWidth);

@@ -9,6 +9,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/Transforms/PromoteLocalViews.h"
 #include "talos/Transforms/GreedyRewrite.h"
 
 #include "mlir/Analysis/CFGLoopInfo.h"
@@ -461,12 +462,14 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
   // than the driver allows. As for the canonicalizer, that only leaves a less
   // simplified and so more expensive body.
   (void)applyReachablePatternsGreedily(function, patterns, config);
+  (void)promoteLocalViews(function);
   OpBuilder builder(function.getContext());
   SmallVector<DestructurableAllocationOpInterface> aggregates;
   function.walk([&](DestructurableAllocationOpInterface op) {
     aggregates.push_back(op);
   });
   (void)tryToDestructureMemorySlots(aggregates, builder, layout);
+  (void)promoteLocalViews(function);
   SmallVector<PromotableAllocationOpInterface> slots;
   function.walk(
       [&](PromotableAllocationOpInterface op) { slots.push_back(op); });

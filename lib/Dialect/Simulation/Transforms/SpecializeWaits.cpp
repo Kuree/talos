@@ -418,8 +418,10 @@ class TalosSimSpecializeWaitsPass final
              .walk([](sim::SimVirtualInterfaceScopeOp) {
                return WalkResult::interrupt();
              })
-             .wasInterrupted())
+             .wasInterrupted()) {
+      markAllAnalysesPreserved();
       return;
+    }
     SymbolTable symbols(design);
     SmallVector<SelectedWait> waits;
     // At most two extra blocks per choice, 1024 per design. No copies

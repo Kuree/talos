@@ -1820,6 +1820,9 @@ ifConvertConditionalNBAWrites(sim::SimFuncOp function, Block *protectedWait,
       if (queued.insert(sourcePtr).second)
         worklist.push_back(sourcePtr);
     }
+    for (Block *pred : source.getPredecessors())
+      if (!erased.contains(pred) && queued.insert(pred).second)
+        worklist.push_back(pred);
     ++converted;
   }
   return converted;
@@ -2577,6 +2580,7 @@ public:
     // reconstructs values that were available as one reaching definition.
     pipeline.addPass(createMem2Reg());
     pipeline.addPass(createDestructureEvalFieldsPass());
+    pipeline.addPass(createTalosSimPromoteLocalViewsPass());
     pipeline.addPass(createMem2Reg());
     pipeline.addPass(createTalosCanonicalizePass(bottomUp));
     pipeline.addPass(createCSEPass());

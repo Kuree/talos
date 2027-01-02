@@ -81,8 +81,10 @@ class TalosSimResolveCallerRegionsPass final
           }).wasInterrupted())
         usesRegion.push_back(fn);
     }
-    if (usesRegion.empty())
+    if (usesRegion.empty()) {
+      markAllAnalysesPreserved();
       return;
+    }
 
     SymbolTableCollection symbols;
     analysis::SymbolUsers users;
@@ -205,8 +207,10 @@ class TalosSimResolveCallerRegionsPass final
 
     // Closed, mixed subroutines have two static implementations. An opaque
     // caller anywhere up the chain still needs the dynamic calling convention.
-    if (mixed.empty())
+    if (mixed.empty()) {
+      markAnalysesPreserved<analysis::ClassDispatchAnalysis>();
       return;
+    }
     DenseMap<uint64_t, sim::SimCodeUnitDeclOp> declarations;
     for (auto decl : getOperation().getOps<sim::SimCodeUnitDeclOp>())
       declarations[decl.getId()] = decl;

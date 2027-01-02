@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace talos::analysis {
 
@@ -48,8 +49,8 @@ bool isDPIExportEntry(sim::SimFuncOp function, bool includeBridge = true);
 /// Resolve the concrete defined `simulation.func` targets of a virtual call or
 /// virtual task call against `dispatch`.
 ResolvedCallTargets resolveVirtualDispatchTargets(
-    mlir::Operation *call, mlir::Value receiver, uint64_t slot,
-    uint64_t signatureId, bool isTask, ClassDispatchAnalysis *dispatch,
+    mlir::Value receiver, uint64_t slot, uint64_t signatureId, bool isTask,
+    ClassDispatchAnalysis *dispatch,
     llvm::function_ref<sim::SimFuncOp(mlir::Operation *,
                                       mlir::FlatSymbolRefAttr)>
         lookupFunction,
@@ -79,7 +80,8 @@ public:
   mlir::ArrayRef<CallSite> getCallSites(unsigned functionIndex) const {
     return callSites[functionIndex];
   }
-  mlir::ArrayRef<unsigned> getSignatureFamily(uint64_t signatureId) const;
+  mlir::ArrayRef<unsigned> getSignatureFamily(sim::SimDesignOp design,
+                                              uint64_t signatureId) const;
 
   /// Call operations invoking `callee` through edges matching `edgeMask`.
   mlir::SmallVector<mlir::Operation *>
@@ -112,7 +114,9 @@ private:
   llvm::DenseMap<mlir::Operation *, unsigned> functionIndices;
   mlir::SmallVector<unsigned> foreignEntries;
   mlir::SmallVector<mlir::SmallVector<CallSite>> callSites;
-  llvm::DenseMap<uint64_t, mlir::SmallVector<unsigned>> signatureFamilies;
+  llvm::DenseMap<std::pair<mlir::Operation *, uint64_t>,
+                 mlir::SmallVector<unsigned>>
+      signatureFamilies;
 };
 
 } // namespace talos::analysis

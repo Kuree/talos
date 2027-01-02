@@ -92,6 +92,10 @@ TEST(LogicBitTransferTest, BackwardDemandRouting) {
             APInt(6, 0b100100));
   EXPECT_EQ(demandRightShiftBits(APInt(6, 0b010001), 2, /*isArith=*/true),
             APInt(6, 0b100100));
+  EXPECT_EQ(demandRightShiftBits(APInt(6, 0b000001), 99, /*isArith=*/true),
+            APInt(6, 0b100000));
+  EXPECT_EQ(demandRightShiftBits(APInt(6, 0b000001), 99, /*isArith=*/false),
+            APInt(6, 0b000000));
 
   SmallVector<unsigned> widths = {3, 5};
   auto concat = demandConcatBits(APInt(8, 0b10100110), widths);
@@ -99,11 +103,14 @@ TEST(LogicBitTransferTest, BackwardDemandRouting) {
   ASSERT_EQ(concat->size(), 2u);
   EXPECT_EQ((*concat)[0], APInt(3, 0b101));
   EXPECT_EQ((*concat)[1], APInt(5, 0b00110));
+  SmallVector<unsigned> zeroWidths = {0, 8};
+  EXPECT_FALSE(demandConcatBits(APInt(8, 0b10100110), zeroWidths).has_value());
 
   auto ins = demandInsertBits(APInt(8, 0b11110011), 3, 2);
   ASSERT_TRUE(ins.has_value());
   EXPECT_EQ(ins->first, APInt(8, 0b11100011));
   EXPECT_EQ(ins->second, APInt(3, 0b100));
+  EXPECT_FALSE(demandInsertBits(APInt(8, 0b11110011), 0, 2).has_value());
 }
 
 TEST(LogicBitTransferTest, PowerOpStateDomainTransfer) {

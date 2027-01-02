@@ -1,5 +1,6 @@
 //===- PromoteLocalViews.cpp - Promote nonescaping local views --*- C++ -*-===//
 
+#include "talos/Dialect/Simulation/Transforms/PromoteLocalViews.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Transforms/GreedyRewrite.h"
@@ -13,6 +14,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
+#include <optional>
 
 using namespace mlir;
 
@@ -459,6 +461,43 @@ struct PromotePackedLocalView final : OpRewritePattern<SimRefAllocOp> {
   DominanceInfo *dominance;
 };
 
+struct LocalViewScan {
+  bool hasAlloc = false;
+  bool hasControlBoundary = false;
+};
+
+static LocalViewScan scanLocalViews(SimFuncOp function) {
+  LocalViewScan result;
+  for (Block &block : function.getBody()) {
+    if (!result.hasControlBoundary &&
+        isa<SimControlBoundaryOp>(block.getTerminator()))
+      result.hasControlBoundary = true;
+    if (!result.hasAlloc) {
+      for (Operation &op : block) {
+        if (isa<SimRefAllocOp>(op)) {
+          result.hasAlloc = true;
+          break;
+        }
+      }
+    }
+    if (result.hasAlloc && result.hasControlBoundary)
+      break;
+  }
+  return result;
+}
+
+static bool runPromoteLocalViews(SimFuncOp function, DominanceInfo *dominance) {
+  RewritePatternSet patterns(function.getContext());
+  patterns.add<PromoteLocalArrayView, PromotePackedLocalView>(
+      function.getContext(), dominance);
+  GreedyRewriteConfig config;
+  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
+  bool changed = false;
+  (void)talos::applyReachablePatternsGreedily(
+      function.getBody(), std::move(patterns), config, &changed);
+  return changed;
+}
+
 struct TalosSimPromoteLocalViewsPass final
     : talos::impl::TalosSimPromoteLocalViewsPassBase<
           TalosSimPromoteLocalViewsPass> {
@@ -468,40 +507,31 @@ struct TalosSimPromoteLocalViewsPass final
       markAllAnalysesPreserved();
       return;
     }
-    bool hasAlloc = false;
-    bool hasControlBoundary = false;
-    for (Block &block : function.getBody()) {
-      if (!hasControlBoundary &&
-          isa<SimControlBoundaryOp>(block.getTerminator()))
-        hasControlBoundary = true;
-      if (!hasAlloc) {
-        for (Operation &op : block) {
-          if (isa<SimRefAllocOp>(op)) {
-            hasAlloc = true;
-            break;
-          }
-        }
-      }
-      if (hasAlloc && hasControlBoundary)
-        break;
-    }
-    if (!hasAlloc) {
+    LocalViewScan scan = scanLocalViews(function);
+    if (!scan.hasAlloc) {
       markAllAnalysesPreserved();
       return;
     }
     DominanceInfo *dominance =
-        hasControlBoundary ? &getAnalysis<DominanceInfo>() : nullptr;
-    RewritePatternSet patterns(&getContext());
-    patterns.add<PromoteLocalArrayView, PromotePackedLocalView>(&getContext(),
-                                                                dominance);
-    GreedyRewriteConfig config;
-    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-    bool changed = false;
-    (void)talos::applyReachablePatternsGreedily(
-        function.getBody(), std::move(patterns), config, &changed);
-    if (!changed)
+        scan.hasControlBoundary ? &getAnalysis<DominanceInfo>() : nullptr;
+    if (!runPromoteLocalViews(function, dominance))
       markAllAnalysesPreserved();
   }
 };
 
 } // namespace
+
+bool talos::promoteLocalViews(sim::SimFuncOp function,
+                              DominanceInfo *dominance) {
+  if (function.isExternal())
+    return false;
+  LocalViewScan scan = scanLocalViews(function);
+  if (!scan.hasAlloc)
+    return false;
+  std::optional<DominanceInfo> ownedDominance;
+  if (scan.hasControlBoundary && !dominance) {
+    ownedDominance.emplace(function);
+    dominance = &*ownedDominance;
+  }
+  return runPromoteLocalViews(function, dominance);
+}

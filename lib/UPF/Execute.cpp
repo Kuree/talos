@@ -4732,7 +4732,7 @@ LogicalResult executeUPF(ModuleOp module, llvm::ArrayRef<std::string> paths,
       std::vector<std::string> component{root};
       std::set<std::string> combined;
       for (size_t idx = 0; idx != component.size(); ++idx) {
-        const std::string &current = component[idx];
+        std::string current = component[idx];
         const auto &req = session.supplySets.at(current).required;
         combined.insert(req.begin(), req.end());
         for (const std::string &neighbor : adj.at(current))
