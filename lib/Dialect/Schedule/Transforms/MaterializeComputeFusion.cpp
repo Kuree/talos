@@ -1345,46 +1345,78 @@ static void materializeHandoffRequests(
     if (!handoffs.empty())
       preempting.emplace_back(function, std::move(handoffs));
   }
-  for (bool changed = true; changed;) {
-    changed = false;
-    // An actor whose handoffs stay on the runtime takes its peers into the
-    // runtime's ranked selection (NativeAOTAnalysis); none of them may keep
-    // eval handoff bodies of its own.
-    DenseSet<Operation *> runtimeRanked;
-    for (auto &[function, handoffs] : preempting) {
-      if (kept.contains(function))
-        continue;
-      runtimeRanked.insert(function);
-      for (sim::SimFuncOp peer : peersOf(handoffs))
-        runtimeRanked.insert(peer);
-    }
-    for (const HandoffEvalBodies &bodies : built)
-      if (kept.contains(bodies.function) &&
-          runtimeRanked.contains(bodies.function)) {
-        kept.erase(bodies.function);
-        changed = true;
+  // An actor whose handoffs stay on the runtime takes its peers into the
+  // runtime's ranked selection (NativeAOTAnalysis); none of them may keep
+  // eval handoff bodies of its own. Likewise, a kept handoff actor requires
+  // every peer named in its handoff ordering to keep an eval owner.
+  DenseMap<Operation *, SmallVector<Operation *>> preemptingPeers;
+  DenseMap<Operation *, SmallVector<Operation *>> handoffDependents;
+  SmallVector<Operation *> rejectedWorklist;
+  DenseSet<Operation *> rejectedSeen;
+  auto rejectActor = [&](Operation *actor) {
+    kept.erase(actor);
+    if (rejectedSeen.insert(actor).second)
+      rejectedWorklist.push_back(actor);
+  };
+  for (auto &[function, handoffs] : preempting) {
+    auto &peers = preemptingPeers[function];
+    for (sim::SimFuncOp peer : peersOf(handoffs))
+      peers.push_back(peer);
+    if (!kept.contains(function))
+      rejectActor(function);
+  }
+  for (const HandoffEvalBodies &bodies : built) {
+    if (!kept.contains(bodies.function))
+      continue;
+    bool owned = true;
+    for (auto handoff : bodies.handoffs) {
+      ArrayAttr order =
+          schedule::get<schedule::Field::ActivePreemptionAfter>(handoff);
+      if (!order)
+        order = schedule::get<schedule::Field::ActivePreemptionRuns>(handoff);
+      if (!order) {
+        owned = false;
+        break;
       }
-    for (const HandoffEvalBodies &bodies : built) {
-      if (!kept.contains(bodies.function))
-        continue;
-      bool owned = llvm::all_of(bodies.handoffs, [&](auto handoff) {
-        ArrayAttr order =
-            schedule::get<schedule::Field::ActivePreemptionAfter>(handoff);
-        if (!order)
-          order = schedule::get<schedule::Field::ActivePreemptionRuns>(handoff);
-        return order && llvm::all_of(order, [&](Attribute raw) {
-                 auto name = dyn_cast<FlatSymbolRefAttr>(raw);
-                 auto peer = name ? symbols.lookup<sim::SimFuncOp>(
-                                        name.getValue())
-                                  : sim::SimFuncOp{};
-                 return peer && (peer == bodies.function || hasOwner(peer));
-               });
-      });
-      if (!owned) {
-        kept.erase(bodies.function);
-        changed = true;
+      for (Attribute raw : order) {
+        auto name = dyn_cast<FlatSymbolRefAttr>(raw);
+        auto peer = name ? symbols.lookup<sim::SimFuncOp>(name.getValue())
+                         : sim::SimFuncOp{};
+        if (!peer) {
+          owned = false;
+          break;
+        }
+        if (peer == bodies.function)
+          continue;
+        if (handoffActors.contains(peer)) {
+          if (!kept.contains(peer)) {
+            owned = false;
+            break;
+          }
+          handoffDependents[peer].push_back(bodies.function);
+        } else if (!hasOwner(peer)) {
+          owned = false;
+          break;
+        }
       }
+      if (!owned)
+        break;
     }
+    if (!owned)
+      rejectActor(bodies.function);
+  }
+  while (!rejectedWorklist.empty()) {
+    Operation *actor = rejectedWorklist.pop_back_val();
+    if (auto found = preemptingPeers.find(actor);
+        found != preemptingPeers.end())
+      for (Operation *peer : found->second)
+        if (kept.contains(peer))
+          rejectActor(peer);
+    if (auto found = handoffDependents.find(actor);
+        found != handoffDependents.end())
+      for (Operation *dependent : found->second)
+        if (kept.contains(dependent))
+          rejectActor(dependent);
   }
   for (HandoffEvalBodies &bodies : built) {
     if (!kept.contains(bodies.function)) {
@@ -1678,110 +1710,118 @@ uint64_t
 ifConvertConditionalNBAWrites(sim::SimFuncOp function, Block *protectedWait,
                               const analysis::NBAMergeSafety &mergeSafety) {
   uint64_t converted = 0;
-  bool changed;
-  do {
-    changed = false;
-    for (Block &source : function.getBody()) {
-      auto conditional = dyn_cast<cf::CondBranchOp>(source.getTerminator());
-      if (!conditional || !conditional.getTrueDestOperands().empty() ||
-          !conditional.getFalseDestOperands().empty())
-        continue;
-      Block *overwrite = conditional.getTrueDest();
-      Block *continuation = conditional.getFalseDest();
-      if (overwrite == continuation || overwrite == protectedWait ||
-          !llvm::hasSingleElement(overwrite->getPredecessors()) ||
-          overwrite->getNumArguments() != 0)
-        continue;
-      auto join = dyn_cast<cf::BranchOp>(overwrite->getTerminator());
-      if (!join || join.getDest() != continuation ||
-          !join.getDestOperands().empty())
-        continue;
+  SmallVector<Block *> worklist;
+  DenseSet<Block *> queued, erased;
+  for (Block &block : function.getBody()) {
+    worklist.push_back(&block);
+    queued.insert(&block);
+  }
+  while (!worklist.empty()) {
+    Block *sourcePtr = worklist.pop_back_val();
+    queued.erase(sourcePtr);
+    if (erased.contains(sourcePtr))
+      continue;
+    Block &source = *sourcePtr;
+    auto conditional = dyn_cast<cf::CondBranchOp>(source.getTerminator());
+    if (!conditional || !conditional.getTrueDestOperands().empty() ||
+        !conditional.getFalseDestOperands().empty())
+      continue;
+    Block *overwrite = conditional.getTrueDest();
+    Block *continuation = conditional.getFalseDest();
+    if (overwrite == continuation || overwrite == protectedWait ||
+        !llvm::hasSingleElement(overwrite->getPredecessors()) ||
+        overwrite->getNumArguments() != 0)
+      continue;
+    auto join = dyn_cast<cf::BranchOp>(overwrite->getTerminator());
+    if (!join || join.getDest() != continuation ||
+        !join.getDestOperands().empty())
+      continue;
 
-      sim::SimNBAEnqueueOp first;
-      for (Operation &operation : llvm::reverse(source.without_terminator())) {
-        if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
-          first = enqueue;
-          break;
-        }
+    sim::SimNBAEnqueueOp first;
+    for (Operation &operation : llvm::reverse(source.without_terminator())) {
+      if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
+        first = enqueue;
+        break;
       }
-      if (!first || first.getClockingOutputAttr() || first.getDelay())
-        continue;
-      bool safeTail = true;
-      for (Operation *operation = first->getNextNode();
-           operation && operation != source.getTerminator();
-           operation = operation->getNextNode())
-        safeTail &=
-            isa<sim::SimRefLoadOp>(operation) ||
-            (isMemoryEffectFree(operation) && isSpeculatable(operation));
-      if (!safeTail)
-        continue;
-
-      sim::SimNBAEnqueueOp second;
-      bool safeOverwrite = true;
-      for (Operation &operation : overwrite->without_terminator()) {
-        if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
-          if (second)
-            safeOverwrite = false;
-          second = enqueue;
-          continue;
-        }
-        safeOverwrite &=
-            isMemoryEffectFree(&operation) && isSpeculatable(&operation);
-      }
-      if (!safeOverwrite || !second || second.getClockingOutputAttr() ||
-          second.getDelay() ||
-          first.getDestination() != second.getDestination() ||
-          first.getValue().getType() != second.getValue().getType())
-        continue;
-      schedule::NBASiteAttr firstSite = schedule::getNBASite(first);
-      schedule::NBASiteAttr secondSite = schedule::getNBASite(second);
-      if (!firstSite || !secondSite || firstSite.getTiming() ||
-          secondSite.getTiming() ||
-          firstSite.getStorage() !=
-              schedule::ComputeNBAStorageKind::RootAccumulator ||
-          secondSite.getStorage() !=
-              schedule::ComputeNBAStorageKind::RootAccumulator ||
-          firstSite.getCommit() != secondSite.getCommit() ||
-          !mergeSafety.commitMayMerge(firstSite.getCommit()))
-        continue;
-
-      // Move only the proven-speculatable value computation. The replacement
-      // enqueue retains the later site's identity, which is the observable
-      // last-write position in the static NBA plan.
-      for (Operation &operation :
-           llvm::make_early_inc_range(overwrite->without_terminator()))
-        if (&operation != second.getOperation())
-          operation.moveBefore(conditional);
-      OpBuilder builder(conditional);
-      Value selected = arith::SelectOp::create(
-          builder, conditional.getLoc(), conditional.getCondition(),
-          second.getValue(), first.getValue());
-      sim::SimNBAEnqueueOp::create(builder, second.getLoc(), selected,
-                                   second.getDestination(), Value{}, secondSite,
-                                   IntegerAttr{});
-      first.erase();
-      second.erase();
-      cf::BranchOp::create(builder, conditional.getLoc(), continuation);
-      conditional.erase();
-      overwrite->erase();
-
-      // Join the now-single-predecessor continuation locally. Running the
-      // generic canonicalizer here would CSE rematerialized constants across
-      // the coroutine suspension and incorrectly force non-frameable values
-      // into the process frame.
-      if (continuation != protectedWait &&
-          llvm::hasSingleElement(continuation->getPredecessors()) &&
-          continuation->getNumArguments() == 0) {
-        cast<cf::BranchOp>(source.getTerminator()).erase();
-        source.getOperations().splice(source.end(),
-                                      continuation->getOperations());
-        continuation->erase();
-      }
-      ++converted;
-      changed = true;
-      break;
     }
-  } while (changed);
+    if (!first || first.getClockingOutputAttr() || first.getDelay())
+      continue;
+    bool safeTail = true;
+    for (Operation *operation = first->getNextNode();
+         operation && operation != source.getTerminator();
+         operation = operation->getNextNode())
+      safeTail &= isa<sim::SimRefLoadOp>(operation) ||
+                  (isMemoryEffectFree(operation) && isSpeculatable(operation));
+    if (!safeTail)
+      continue;
+
+    sim::SimNBAEnqueueOp second;
+    bool safeOverwrite = true;
+    for (Operation &operation : overwrite->without_terminator()) {
+      if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
+        if (second)
+          safeOverwrite = false;
+        second = enqueue;
+        continue;
+      }
+      safeOverwrite &=
+          isMemoryEffectFree(&operation) && isSpeculatable(&operation);
+    }
+    if (!safeOverwrite || !second || second.getClockingOutputAttr() ||
+        second.getDelay() ||
+        first.getDestination() != second.getDestination() ||
+        first.getValue().getType() != second.getValue().getType())
+      continue;
+    schedule::NBASiteAttr firstSite = schedule::getNBASite(first);
+    schedule::NBASiteAttr secondSite = schedule::getNBASite(second);
+    if (!firstSite || !secondSite || firstSite.getTiming() ||
+        secondSite.getTiming() ||
+        firstSite.getStorage() !=
+            schedule::ComputeNBAStorageKind::RootAccumulator ||
+        secondSite.getStorage() !=
+            schedule::ComputeNBAStorageKind::RootAccumulator ||
+        firstSite.getCommit() != secondSite.getCommit() ||
+        !mergeSafety.commitMayMerge(firstSite.getCommit()))
+      continue;
+
+    // Move only the proven-speculatable value computation. The replacement
+    // enqueue retains the later site's identity, which is the observable
+    // last-write position in the static NBA plan.
+    for (Operation &operation :
+         llvm::make_early_inc_range(overwrite->without_terminator()))
+      if (&operation != second.getOperation())
+        operation.moveBefore(conditional);
+    OpBuilder builder(conditional);
+    Value selected = arith::SelectOp::create(
+        builder, conditional.getLoc(), conditional.getCondition(),
+        second.getValue(), first.getValue());
+    sim::SimNBAEnqueueOp::create(builder, second.getLoc(), selected,
+                                 second.getDestination(), Value{}, secondSite,
+                                 IntegerAttr{});
+    first.erase();
+    second.erase();
+    cf::BranchOp::create(builder, conditional.getLoc(), continuation);
+    conditional.erase();
+    erased.insert(overwrite);
+    overwrite->erase();
+
+    // Join the now-single-predecessor continuation locally. Running the
+    // generic canonicalizer here would CSE rematerialized constants across
+    // the coroutine suspension and incorrectly force non-frameable values
+    // into the process frame.
+    if (continuation != protectedWait &&
+        llvm::hasSingleElement(continuation->getPredecessors()) &&
+        continuation->getNumArguments() == 0) {
+      cast<cf::BranchOp>(source.getTerminator()).erase();
+      source.getOperations().splice(source.end(),
+                                    continuation->getOperations());
+      erased.insert(continuation);
+      continuation->erase();
+      if (queued.insert(sourcePtr).second)
+        worklist.push_back(sourcePtr);
+    }
+    ++converted;
+  }
   return converted;
 }
 
@@ -2812,24 +2852,31 @@ void finalizeDormantTier1Stores(sim::SimDesignOp design) {
     for (sim::SimRefStoreOp store : stores)
       store.erase();
 
-    // Match the ordinary Invisible-state cleanup structurally.  Loads were
-    // already forwarded by the promotion proof, so iterating to a fixed point
-    // removes every now-dead subelement view, including sibling load paths.
-    bool changed = true;
-    while (changed) {
-      changed = false;
-      SmallVector<Operation *> deadViews;
-      evalBody.walk([&](Operation *operation) {
-        if (isa<sim::SimContextStorageOp, sim::SimRefExtractOp,
-                sim::SimRefDynExtractOp, sim::SimRefSubelementOp,
-                sim::SimRefArrayElementOp>(operation) &&
-            operation->getNumResults() == 1 && operation->use_empty())
-          deadViews.push_back(operation);
-      });
-      for (Operation *operation : deadViews) {
-        operation->erase();
-        changed = true;
-      }
+    // Match the ordinary Invisible-state cleanup structurally. Loads were
+    // already forwarded by the promotion proof, so erasing dead subelement
+    // views backwards through a worklist removes every dead view chain.
+    auto isDeadRefView = [](Operation *operation) {
+      return isa<sim::SimContextStorageOp, sim::SimRefExtractOp,
+                 sim::SimRefDynExtractOp, sim::SimRefSubelementOp,
+                 sim::SimRefArrayElementOp>(operation) &&
+             operation->getNumResults() == 1 && operation->use_empty();
+    };
+    SmallVector<Operation *> deadViews;
+    DenseSet<Operation *> queuedViews;
+    evalBody.walk([&](Operation *operation) {
+      if (isDeadRefView(operation) && queuedViews.insert(operation).second)
+        deadViews.push_back(operation);
+    });
+    while (!deadViews.empty()) {
+      Operation *operation = deadViews.pop_back_val();
+      SmallVector<Operation *, 4> defs;
+      for (Value operand : operation->getOperands())
+        if (Operation *def = operand.getDefiningOp())
+          defs.push_back(def);
+      operation->erase();
+      for (Operation *def : defs)
+        if (isDeadRefView(def) && queuedViews.insert(def).second)
+          deadViews.push_back(def);
     }
   }
 

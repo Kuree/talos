@@ -947,7 +947,7 @@ class ClockSignals {
 
 public:
   explicit ClockSignals(ArrayRef<sim::SimFuncOp> functions) {
-    SmallVector<std::pair<Signal, Signal>> copies;
+    DenseMap<Signal, SmallVector<Signal, 2>> copies;
     for (sim::SimFuncOp function : functions) {
       ArrayAttr effects = function.getEffectSummaryAttr();
       if (!effects)
@@ -965,12 +965,17 @@ public:
       if (matchPeriodicClock(function))
         signals.insert(writes.begin(), writes.end());
       else if (reads.size() == 1 && writes.size() == 1)
-        copies.emplace_back(reads.front(), writes.front());
+        copies[reads.front()].push_back(writes.front());
     }
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (auto [source, copy] : copies)
-        changed |= signals.contains(source) && signals.insert(copy).second;
+    SmallVector<Signal, 8> worklist(signals.begin(), signals.end());
+    while (!worklist.empty()) {
+      Signal source = worklist.pop_back_val();
+      auto found = copies.find(source);
+      if (found == copies.end())
+        continue;
+      for (Signal copy : found->second)
+        if (signals.insert(copy).second)
+          worklist.push_back(copy);
     }
   }
   /// Whether nothing but these signals ends the wait. Any other one that it

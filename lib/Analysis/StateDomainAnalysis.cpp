@@ -1805,19 +1805,36 @@ StateDomainAnalysis::computeGuarded(sim::SimDesignOp design,
           unknown[index].insert({{storage, everyRoot}, {net, everyRoot}});
       }
     }
+    SmallVector<SmallVector<unsigned>> callers(count);
+    for (unsigned caller : reached)
+      for (unsigned callee : callees[caller])
+        callers[callee].push_back(caller);
     auto propagate = [&](bool toCallers) {
-      for (bool changed = true; changed;) {
-        changed = false;
-        for (unsigned caller : reached)
-          for (unsigned callee : callees[caller]) {
-            auto &target = unknown[toCallers ? caller : callee];
-            const auto &source = unknown[toCallers ? callee : caller];
-            if (&target == &source)
-              continue;
-            size_t before = target.size();
-            target.insert(source.begin(), source.end());
-            changed |= target.size() != before;
+      std::deque<unsigned> worklist;
+      SmallVector<bool> queued(count, false);
+      for (unsigned index : reached) {
+        if (!unknown[index].empty()) {
+          worklist.push_back(index);
+          queued[index] = true;
+        }
+      }
+      while (!worklist.empty()) {
+        unsigned src = worklist.front();
+        worklist.pop_front();
+        queued[src] = false;
+        ArrayRef<unsigned> neighbors = toCallers
+                                           ? ArrayRef<unsigned>(callers[src])
+                                           : ArrayRef<unsigned>(callees[src]);
+        for (unsigned dst : neighbors) {
+          if (dst == src)
+            continue;
+          size_t before = unknown[dst].size();
+          unknown[dst].insert(unknown[src].begin(), unknown[src].end());
+          if (unknown[dst].size() != before && !queued[dst]) {
+            queued[dst] = true;
+            worklist.push_back(dst);
           }
+        }
       }
     };
     propagate(/*toCallers=*/true);

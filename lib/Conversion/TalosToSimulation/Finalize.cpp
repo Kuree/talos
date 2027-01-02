@@ -156,24 +156,66 @@ static LogicalResult propagateVPIControlEscapes(sim::SimDesignOp design) {
         callee ? functions.lookup(callee.getValue()) : sim::SimFuncOp{};
     return function ? targets[function] : Targets{};
   };
-  bool changed;
-  do {
-    changed = false;
+  // Build reverse call and virtual-family adjacency so control-escape targets
+  // propagate in a single worklist pass.
+  DenseMap<Operation *, SmallVector<Operation *>> callersOf;
+  DenseMap<uint64_t, SmallVector<Operation *>> familyCallers;
+  DenseMap<uint64_t, SmallVector<Operation *>> familyMembers;
+  DenseMap<Operation *, SmallVector<uint64_t>> functionFamilies;
+  for (auto &[signature, methodList] : families) {
+    auto &members = familyMembers[signature];
+    for (auto method : methodList)
+      if (auto implementation = method.getImplementation())
+        if (auto function = functions.lookup(*implementation)) {
+          members.push_back(function);
+          functionFamilies[function].push_back(signature);
+        }
+  }
+  for (Operation *call : calls) {
+    auto owner = call->getParentOfType<sim::SimFuncOp>();
+    if (!owner || owner.getEntryKind() != sim::EntryKind::Function)
+      continue;
+    if (auto virtualCall = dyn_cast<sim::SimClassVirtualCallOp>(call)) {
+      familyCallers[virtualCall.getSignatureId()].push_back(owner);
+      continue;
+    }
+    auto callee = call->getAttrOfType<FlatSymbolRefAttr>("callee");
+    if (auto function =
+            callee ? functions.lookup(callee.getValue()) : sim::SimFuncOp{})
+      callersOf[function].push_back(owner);
+  }
+  SmallVector<Operation *> worklist;
+  DenseSet<Operation *> queued;
+  auto enqueue = [&](Operation *function) {
+    if (queued.insert(function).second)
+      worklist.push_back(function);
+  };
+  for (auto &[function, set] : targets)
+    if (!set.empty())
+      enqueue(function);
+  while (!worklist.empty()) {
+    Operation *function = worklist.pop_back_val();
+    queued.erase(function);
+    Targets current = targets[function];
+    if (auto found = callersOf.find(function); found != callersOf.end())
+      for (Operation *caller : found->second)
+        if (merge(targets[caller], current))
+          enqueue(caller);
     // Every implementation of one virtual ABI family must agree, including
     // overrides that never themselves take an exceptional return.
-    for (auto &family : families) {
-      Targets all = familyTargets(family.first);
-      for (auto method : family.second)
-        if (auto implementation = method.getImplementation())
-          if (auto function = functions.lookup(*implementation))
-            changed |= merge(targets[function], all);
-    }
-    for (Operation *call : calls) {
-      auto owner = call->getParentOfType<sim::SimFuncOp>();
-      if (owner && owner.getEntryKind() == sim::EntryKind::Function)
-        changed |= merge(targets[owner], callTargets(call));
-    }
-  } while (changed);
+    if (auto found = functionFamilies.find(function);
+        found != functionFamilies.end())
+      for (uint64_t signature : found->second) {
+        for (Operation *sibling : familyMembers[signature])
+          if (sibling != function && merge(targets[sibling], current))
+            enqueue(sibling);
+        if (auto vcallers = familyCallers.find(signature);
+            vcallers != familyCallers.end())
+          for (Operation *caller : vcallers->second)
+            if (merge(targets[caller], current))
+              enqueue(caller);
+      }
+  }
 
   struct Boundary {
     Value activation;

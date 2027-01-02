@@ -356,20 +356,37 @@ bool unrollNest(sim::SimFuncOp function, const LoopNest &nest,
   // Fold only expressions whose operands are all constants. General
   // canonicalization can change the recurrence shape (e.g. i + 0) or merge a
   // pending child header. Keep those structures until the whole nest commits.
+  auto isAllConstantOperands = [](Operation *op) {
+    return op->getNumResults() && op->getNumOperands() &&
+           llvm::all_of(op->getOperands(), [](Value operand) {
+             auto *definition = operand.getDefiningOp();
+             return definition && definition->hasTrait<OpTrait::ConstantLike>();
+           });
+  };
   OperationFolder folder(function.getContext());
-  bool changed;
-  do {
-    changed = false;
-    for (Block &block : function.getBody())
-      for (Operation &op : llvm::make_early_inc_range(block))
-        if (op.getNumResults() && op.getNumOperands() &&
-            llvm::all_of(op.getOperands(), [](Value operand) {
-              auto *definition = operand.getDefiningOp();
-              return definition &&
-                     definition->hasTrait<OpTrait::ConstantLike>();
-            }))
-          changed |= succeeded(folder.tryToFold(&op));
-  } while (changed);
+  SmallVector<Operation *> worklist;
+  DenseSet<Operation *> queued;
+  for (Block &block : function.getBody())
+    for (Operation &op : block)
+      if (isAllConstantOperands(&op)) {
+        worklist.push_back(&op);
+        queued.insert(&op);
+      }
+  while (!worklist.empty()) {
+    Operation *op = worklist.pop_back_val();
+    queued.erase(op);
+    if (!isAllConstantOperands(op))
+      continue;
+    SmallVector<Operation *, 4> users;
+    for (Operation *user : op->getUsers())
+      if (user != op)
+        users.push_back(user);
+    if (succeeded(folder.tryToFold(op))) {
+      for (Operation *user : users)
+        if (isAllConstantOperands(user) && queued.insert(user).second)
+          worklist.push_back(user);
+    }
+  }
   auto bounds = analysis::analyzeBoundedLoops(function.getBody());
   DenseSet<Operation *> latches;
   for (const auto &bound : bounds)

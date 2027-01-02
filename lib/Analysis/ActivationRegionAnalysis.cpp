@@ -649,9 +649,16 @@ getActivationTemporaryRoots(sim::SimFuncOp function,
       bases[value] = *fact.descriptor;
     }
   }
-  auto reconstructible = [&](Value reference, auto &reconstructible) -> bool {
-    if (auto found = bases.find(reference); found != bases.end())
-      return roots.contains(found->second);
+  // Collect the candidate base roots each reference reaches, or return false
+  // if the reference cannot be reconstructed solely from candidate bases.
+  auto collectDeps = [&](Value reference, SmallVectorImpl<uint64_t> &deps,
+                         auto &self) -> bool {
+    if (auto found = bases.find(reference); found != bases.end()) {
+      if (!roots.contains(found->second))
+        return false;
+      deps.push_back(found->second);
+      return true;
+    }
     Operation *definition = reference.getDefiningOp();
     if (!definition || !isMemoryEffectFree(definition) ||
         definition->getNumRegions())
@@ -660,31 +667,46 @@ getActivationTemporaryRoots(sim::SimFuncOp function,
     for (Value operand : definition->getOperands())
       if (isa<sim::RefType>(operand.getType())) {
         hasReference = true;
-        if (!reconstructible(operand, reconstructible))
+        if (!self(operand, deps, self))
           return false;
       }
     return hasReference;
   };
   // A selected reference can name several source-written temporaries. They
   // can be reconstructed together only if every possible base remains a
-  // candidate. Iterate to a fixed point so rejecting one base also rejects
-  // references that select it through another candidate.
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (const auto *accesses : {&memory.getReads(), &memory.getWrites()})
-      for (const auto &[op, ranges] : *accesses)
-        for (auto range : ranges)
-          if (roots.contains(range.root)) {
-            Value reference;
-            if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
-              reference = load.getReference();
-            else if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
-              reference = store.getReference();
-            if (!reference || !reconstructible(reference, reconstructible)) {
-              roots.erase(range.root);
-              changed = true;
-            }
-          }
+  // candidate. Propagate rejections along base dependencies via worklist.
+  DenseMap<uint64_t, SmallVector<uint64_t, 2>> dependents;
+  SmallVector<uint64_t> rejected;
+  for (const auto *accesses : {&memory.getReads(), &memory.getWrites()})
+    for (const auto &[op, ranges] : *accesses) {
+      Value reference;
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
+        reference = load.getReference();
+      else if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
+        reference = store.getReference();
+      SmallVector<uint64_t, 4> deps;
+      bool ok = reference && collectDeps(reference, deps, collectDeps);
+      for (auto range : ranges) {
+        if (!roots.contains(range.root))
+          continue;
+        if (!ok) {
+          roots.erase(range.root);
+          rejected.push_back(range.root);
+        } else {
+          for (uint64_t dep : deps)
+            if (dep != range.root)
+              dependents[dep].push_back(range.root);
+        }
+      }
+    }
+  while (!rejected.empty()) {
+    uint64_t root = rejected.pop_back_val();
+    auto found = dependents.find(root);
+    if (found == dependents.end())
+      continue;
+    for (uint64_t dependent : found->second)
+      if (roots.erase(dependent))
+        rejected.push_back(dependent);
   }
   bases.remove_if([&](const auto &entry) { return !roots.contains(entry.second); });
   return bases;
@@ -2630,35 +2652,83 @@ buildSliceSchedule(ArrayRef<const ActivationRegionAnalysis *> activations,
                 refStore.getReference().getType().getElementType())))
           node.identity = publications.front().identity;
       }
-      // Keep all remaining source-local memory dependence in one slice.
-      // Reconstructed private versions have no canonical read dependency;
-      // all other snapshots still need their source stores in the same slice.
-      // Restart after merging, since a newly included range can connect a
-      // previously disjoint group. An atomic activation keeps every store in
-      // one slice, in source order.
-      for (bool changed = true; changed;) {
-        changed = false;
-        for (auto it = local.begin(); it != local.end();) {
-          if (!atomic && !overlaps(it->writes, node.writes) &&
-              !overlaps(it->writes, node.localReads) &&
-              !overlaps(it->localReads, node.writes)) {
-            ++it;
-            continue;
-          }
-          llvm::append_range(node.stores, it->stores);
-          unionRanges(node.reads, it->reads);
-          unionRanges(node.localReads, it->localReads);
-          unionRanges(node.laneReads, it->laneReads);
-          unionRanges(node.writes, it->writes);
-          node.identity.reset();
-          it = local.erase(it);
-          changed = true;
-        }
-      }
       local.push_back(std::move(node));
     });
-    for (auto &node : local)
-      nodes.push_back(std::move(node));
+    // Keep all remaining source-local memory dependence in one slice.
+    // Reconstructed private versions have no canonical read dependency;
+    // all other snapshots still need their source stores in the same slice.
+    // An atomic activation keeps every store in one slice, in source order.
+    if (local.size() <= 1) {
+      for (auto &node : local)
+        nodes.push_back(std::move(node));
+    } else if (atomic) {
+      StoreNode merged = std::move(local.front());
+      merged.identity.reset();
+      for (size_t idx = 1; idx != local.size(); ++idx) {
+        llvm::append_range(merged.stores, local[idx].stores);
+        unionRanges(merged.reads, local[idx].reads);
+        unionRanges(merged.localReads, local[idx].localReads);
+        unionRanges(merged.laneReads, local[idx].laneReads);
+        unionRanges(merged.writes, local[idx].writes);
+      }
+      nodes.push_back(std::move(merged));
+    } else {
+      DenseDisjointSet components(local.size());
+      DenseMap<uint64_t, SmallVector<unsigned, 4>> writersByRoot, readersByRoot;
+      for (unsigned idx = 0; idx != local.size(); ++idx) {
+        for (const Range &range : local[idx].writes)
+          writersByRoot[range.root].push_back(idx);
+        for (const Range &range : local[idx].localReads)
+          readersByRoot[range.root].push_back(idx);
+      }
+      for (auto &[root, writers] : writersByRoot) {
+        llvm::sort(writers);
+        writers.erase(std::unique(writers.begin(), writers.end()),
+                      writers.end());
+        for (size_t a = 0; a != writers.size(); ++a) {
+          unsigned i = writers[a];
+          for (size_t b = a + 1; b != writers.size(); ++b) {
+            unsigned j = writers[b];
+            if (components.find(i) != components.find(j) &&
+                overlaps(local[i].writes, local[j].writes))
+              components.unite(i, j);
+          }
+        }
+        auto foundReaders = readersByRoot.find(root);
+        if (foundReaders == readersByRoot.end())
+          continue;
+        auto &readers = foundReaders->second;
+        llvm::sort(readers);
+        readers.erase(std::unique(readers.begin(), readers.end()),
+                      readers.end());
+        for (unsigned i : writers) {
+          for (unsigned j : readers) {
+            if (i != j && components.find(i) != components.find(j) &&
+                overlaps(local[i].writes, local[j].localReads))
+              components.unite(i, j);
+          }
+        }
+      }
+      DenseMap<unsigned, unsigned> groupSlot;
+      SmallVector<StoreNode, 0> merged;
+      for (unsigned idx = 0; idx != local.size(); ++idx) {
+        unsigned leader = components.find(idx);
+        auto [it, inserted] = groupSlot.try_emplace(leader, merged.size());
+        if (inserted) {
+          merged.push_back(std::move(local[idx]));
+        } else {
+          StoreNode &dst = merged[it->second];
+          llvm::append_range(dst.stores, local[idx].stores);
+          unionRanges(dst.reads, local[idx].reads);
+          unionRanges(dst.localReads, local[idx].localReads);
+          unionRanges(dst.laneReads, local[idx].laneReads);
+          unionRanges(dst.writes, local[idx].writes);
+          dst.identity.reset();
+        }
+      }
+      for (auto &node : merged)
+        nodes.push_back(std::move(node));
+    }
   }
   // Split a lane-copy node where other nodes read its destination or write
   // its source, so a reader of some lanes no longer waits for the writer of
