@@ -1,4 +1,4 @@
-//===- Passes.h - Talos dialect passes ----------------------------*- C++ -*-===//
+//===- Passes.h - Talos dialect passes --------------------------*- C++ -*-===//
 
 #ifndef TALOS_DIALECT_TALOS_TRANSFORMS_PASSES_H
 #define TALOS_DIALECT_TALOS_TRANSFORMS_PASSES_H

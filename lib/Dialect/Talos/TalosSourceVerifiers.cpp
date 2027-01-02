@@ -92,10 +92,9 @@ static LogicalResult verifyUniqueOriginalDefault(Operation *op) {
     return op->emitOpError("original default requires a declaration owner");
   unsigned count = 0;
   for (Operation &child : owner->getRegion(0).front())
-    count +=
-        isa<SVSourceValueDefaultOp, SVSourceTypeDefaultOp,
-            SVSourceTypeReferenceDefaultOp, SVSourceUnsupportedDefaultOp>(
-            child);
+    count += isa<SVSourceValueDefaultOp, SVSourceTypeDefaultOp,
+                 SVSourceTypeReferenceDefaultOp, SVSourceUnsupportedDefaultOp>(
+        child);
   if (count != 1)
     return op->emitOpError("declaration requires at most one original default");
   return success();
@@ -150,10 +149,12 @@ static LogicalResult verifyDataDeclaration(Operation *op, Region &body,
   return success();
 }
 
-static LogicalResult verifyLexicalDefinition(
-    Operation *op, Region &body, SymbolRefAttr reference, StringAttr name,
-    bool isInterface, bool isGeneric, bool isAbstract, bool isFinal,
-    SymbolTableCollection &symbols) {
+static LogicalResult verifyLexicalDefinition(Operation *op, Region &body,
+                                             SymbolRefAttr reference,
+                                             StringAttr name, bool isInterface,
+                                             bool isGeneric, bool isAbstract,
+                                             bool isFinal,
+                                             SymbolTableCollection &symbols) {
   if (!reference)
     return success();
   auto source = dyn_cast_or_null<SVSourceClassDefinitionSymbolOp>(
@@ -193,7 +194,8 @@ static LogicalResult verifyLexicalDefinition(
                parent->getParentOp()))
     owner = generic;
   if (owner != source->getParentOp())
-    return op->emitOpError("lexical definition has a different enclosing class");
+    return op->emitOpError(
+        "lexical definition has a different enclosing class");
   return success();
 }
 
@@ -287,7 +289,8 @@ LogicalResult SVSourceDeclaredTypeReferenceOp::verify() {
 LogicalResult SVSourceDeclaredTypeReferenceOp::verifySymbolUses(
     SymbolTableCollection &symbols) {
   Operation *owner = (*this)->getParentOp();
-  Operation *target = symbols.lookupNearestSymbolFrom(*this, getDeclarationAttr());
+  Operation *target =
+      symbols.lookupNearestSymbolFrom(*this, getDeclarationAttr());
   if (!isa_and_nonnull<SVSourceTypeParameterSymbolOp,
                        SVSourceClassTypeAliasSymbolOp>(target) ||
       target->getParentOp() != owner->getParentOp())
@@ -318,13 +321,11 @@ LogicalResult SVSourceClassExtendsOp::verify() {
   if (auto type = dyn_cast<SVClassTypeOp>(owner)) {
     if (type.getLexicalDefinitionAttr() ||
         isa_and_nonnull<SVGenericClassDefSymbolOp>(type->getParentOp()))
-      return emitOpError(
-          "source extends requires the original lexical owner");
+      return emitOpError("source extends requires the original lexical owner");
   }
   if (auto generic = dyn_cast<SVGenericClassDefSymbolOp>(owner))
     if (generic.getLexicalDefinitionAttr())
-      return emitOpError(
-          "source extends requires the original lexical owner");
+      return emitOpError("source extends requires the original lexical owner");
   if ((*this)->hasAttr("semantic_type"))
     return emitOpError("source extends cannot carry an effective type");
   if (!getBody().empty()) {
@@ -344,16 +345,13 @@ LogicalResult SVSourceClassExtendsOp::verify() {
     }
   }
   if (bool(getBaseDefinitionAttr()) == bool(getUnavailableBaseAttr()))
-    return emitOpError(
-        "source extends requires exactly one base declaration "
-        "or unavailable source form");
-  for (StringAttr text :
-       {getUnavailableBaseAttr(), getParameterArgumentsAttr(),
-        getConstructorArgumentsAttr()})
+    return emitOpError("source extends requires exactly one base declaration "
+                       "or unavailable source form");
+  for (StringAttr text : {getUnavailableBaseAttr(), getParameterArgumentsAttr(),
+                          getConstructorArgumentsAttr()})
     if (text && (text.getValue().empty() || text.getValue().contains('\0')))
-      return emitOpError(
-          "unavailable source syntax must be nonempty without "
-          "NUL bytes");
+      return emitOpError("unavailable source syntax must be nonempty without "
+                         "NUL bytes");
   for (Operation &sibling : (*this)->getBlock()->getOperations())
     if (&sibling != getOperation() && isa<SVSourceClassExtendsOp>(sibling))
       return emitOpError("class has more than one source extends clause");
@@ -371,17 +369,15 @@ SVSourceClassExtendsOp::verifySymbolUses(SymbolTableCollection &symbols) {
   if (auto type = dyn_cast<SVClassTypeOp>(target)) {
     if (type.getLexicalDefinitionAttr() ||
         isa_and_nonnull<SVGenericClassDefSymbolOp>(type->getParentOp()))
-      return emitOpError(
-          "base definition must name the lexical declaration, "
-          "not a specialization");
+      return emitOpError("base definition must name the lexical declaration, "
+                         "not a specialization");
   }
   if (auto generic = dyn_cast<SVGenericClassDefSymbolOp>(target))
     if (generic.getLexicalDefinitionAttr())
       return emitOpError("base definition must name the original lexical "
                          "declaration");
   if (target->getAttrOfType<BoolAttr>("is_interface").getValue())
-    return emitOpError(
-        "normal class extends cannot name an interface class");
+    return emitOpError("normal class extends cannot name an interface class");
   llvm::SmallPtrSet<Operation *, 8> ancestors;
   ancestors.insert((*this)->getParentOp());
   while (target) {
@@ -447,9 +443,9 @@ SVSourceParameterActualOp::verifySymbolUses(SymbolTableCollection &symbols) {
       isLocalParameter(target))
     return emitOpError("parameter actual must name a nonlocal parameter");
   auto body = dyn_cast_or_null<SVInstanceBodySymbolOp>(target->getParentOp());
-  auto instance = body ? dyn_cast_or_null<SVInstanceSymbolOp>(
-                             body->getParentOp())
-                       : SVInstanceSymbolOp{};
+  auto instance =
+      body ? dyn_cast_or_null<SVInstanceSymbolOp>(body->getParentOp())
+           : SVInstanceSymbolOp{};
   if (!instance || instance->getParentOp() != (*this)->getParentOp())
     return emitOpError("parameter actual target must belong to a direct "
                        "child instance");
@@ -465,8 +461,7 @@ SVSourceParameterActualOp::verifySymbolUses(SymbolTableCollection &symbols) {
 LogicalResult SVSourceClassParameterActualOp::verify() {
   if (!isa_and_nonnull<SVSourceClassExtendsOp>((*this)->getParentOp()) ||
       (*this)->hasAttr("semantic_type"))
-    return emitOpError(
-        "source connection requires an unbound extends owner");
+    return emitOpError("source connection requires an unbound extends owner");
   size_t count = childCount(*this);
   bool isDefault = bool(getUseDefaultAttr());
   StringAttr unavailable = getUnavailableRhsAttr();
@@ -608,11 +603,9 @@ LogicalResult SVSourceClassMethodSymbolOp::verify() {
 LogicalResult SVSourceTypeParameterSymbolOp::verify() {
   if (!isa_and_nonnull<SVGenericClassDefSymbolOp,
                        SVSourceClassDefinitionSymbolOp>((*this)->getParentOp()))
-    return emitOpError(
-        "source type parameter requires a lexical class owner");
+    return emitOpError("source type parameter requires a lexical class owner");
   if (getSemanticTypeAttr())
-    return emitOpError(
-        "source type parameter cannot carry an effective type");
+    return emitOpError("source type parameter cannot carry an effective type");
   if (!getName() || getName()->empty())
     return emitOpError("source type parameter requires a declaration name");
   for (Operation &sibling : (*this)->getParentOp()->getRegion(0).front()) {
@@ -637,11 +630,9 @@ LogicalResult SVSourceTypeParameterSymbolOp::verify() {
 LogicalResult SVSourceValueParameterSymbolOp::verify() {
   if (!isa_and_nonnull<SVGenericClassDefSymbolOp,
                        SVSourceClassDefinitionSymbolOp>((*this)->getParentOp()))
-    return emitOpError(
-        "source value parameter requires a lexical class owner");
+    return emitOpError("source value parameter requires a lexical class owner");
   if (getSemanticTypeAttr())
-    return emitOpError(
-        "source value parameter cannot carry an effective type");
+    return emitOpError("source value parameter cannot carry an effective type");
   if ((*this)->hasAttr("constant_value"))
     return emitOpError(
         "source value parameter cannot carry an effective value");
@@ -695,11 +686,11 @@ SVSourceParameterReferenceOp::verifySymbolUses(SymbolTableCollection &symbols) {
                                     /*expectTypeParameter=*/false, symbols);
 
   Operation *owner = (*this)->getParentOp();
-  while (owner &&
-         !isa<SVSourceValueParameterSymbolOp, SVParameterSymbolOp,
-              SVSourceClassParameterActualOp>(owner))
+  while (owner && !isa<SVSourceValueParameterSymbolOp, SVParameterSymbolOp,
+                       SVSourceClassParameterActualOp>(owner))
     owner = owner->getParentOp();
-  Operation *target = symbols.lookupNearestSymbolFrom(*this, getParameterAttr());
+  Operation *target =
+      symbols.lookupNearestSymbolFrom(*this, getParameterAttr());
   if (isa_and_nonnull<SVSourceClassParameterActualOp>(owner)) {
     if (!isa_and_nonnull<SVSourceValueParameterSymbolOp, SVParameterSymbolOp>(
             target) ||
@@ -795,10 +786,10 @@ LogicalResult SVSourceConcatenationOp::verify() {
 LogicalResult SVSourceTypeDefaultOp::verify() {
   if (failed(verifyUniqueOriginalDefault(*this)))
     return failure();
-  bool validOwner = isa_and_nonnull<
-      SVSourceTypeParameterSymbolOp, SVTypeParameterSymbolOp,
-      SVSourceClassParameterActualOp, SVSourceParameterActualOp>(
-      (*this)->getParentOp());
+  bool validOwner =
+      isa_and_nonnull<SVSourceTypeParameterSymbolOp, SVTypeParameterSymbolOp,
+                      SVSourceClassParameterActualOp,
+                      SVSourceParameterActualOp>((*this)->getParentOp());
   if (failed(verifyDefaultOwner(*this, validOwner)))
     return failure();
   bool unresolved = false;
@@ -817,10 +808,10 @@ LogicalResult SVSourceTypeReferenceDefaultOp::verify() {
     return failure();
   if ((*this)->hasAttr("semantic_type"))
     return emitOpError("unbound source default cannot carry an effective type");
-  bool validOwner = isa_and_nonnull<
-      SVSourceTypeParameterSymbolOp, SVTypeParameterSymbolOp,
-      SVSourceClassParameterActualOp, SVSourceParameterActualOp>(
-      (*this)->getParentOp());
+  bool validOwner =
+      isa_and_nonnull<SVSourceTypeParameterSymbolOp, SVTypeParameterSymbolOp,
+                      SVSourceClassParameterActualOp,
+                      SVSourceParameterActualOp>((*this)->getParentOp());
   return verifyDefaultOwner(*this, validOwner);
 }
 
@@ -831,7 +822,8 @@ LogicalResult SVSourceTypeReferenceDefaultOp::verifySymbolUses(
                                     /*expectTypeParameter=*/true, symbols);
 
   Operation *owner = (*this)->getParentOp();
-  Operation *target = symbols.lookupNearestSymbolFrom(*this, getParameterAttr());
+  Operation *target =
+      symbols.lookupNearestSymbolFrom(*this, getParameterAttr());
   if (isa_and_nonnull<SVSourceClassParameterActualOp>(owner)) {
     if (!isa_and_nonnull<SVSourceTypeParameterSymbolOp,
                          SVTypeParameterSymbolOp>(target) ||
