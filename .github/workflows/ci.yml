@@ -76,6 +76,7 @@ jobs:
         run: |
           python utils/lint/check-runtime-symbols.py .
           python utils/lint/check-source-hygiene.py .
+          python -m unittest discover -s utils/lint -p "test_*.py"
 
   version:
     name: Choose development build timestamp

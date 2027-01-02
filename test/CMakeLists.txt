@@ -601,6 +601,8 @@ add_custom_target(check-talos-lint
     "${PROJECT_SOURCE_DIR}"
   COMMAND "${Python_EXECUTABLE}" "${_talos_lint_dir}/check-source-hygiene.py"
     "${PROJECT_SOURCE_DIR}"
+  COMMAND "${Python_EXECUTABLE}" -m unittest discover -s "${_talos_lint_dir}"
+    -p "test_*.py"
   DEPENDS talos_rt
   COMMENT "Running the Talos repository and build-graph lints"
   USES_TERMINAL

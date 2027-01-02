@@ -47,24 +47,85 @@ def expected_llvm_version(repo: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def _clang_format_in_bin(bin_dir: Path) -> str | None:
+    for name in ("clang-format", "clang-format.exe"):
+        candidate = bin_dir / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _clang_format_from_cmake_cache(repo: Path) -> str | None:
+    cache = repo / "build/CMakeCache.txt"
+    if not cache.is_file():
+        return None
+    values: dict[str, str] = {}
+    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("#") or line.startswith("//") or "=" not in line:
+            continue
+        key_type, val = line.split("=", 1)
+        key = key_type.split(":", 1)[0]
+        if key in {"TALOS_LLVM_INSTALL_DIR", "LLVM_TOOLS_BINARY_DIR", "LLVM_DIR"}:
+            values[key] = val.strip()
+    if bin_dir := values.get("LLVM_TOOLS_BINARY_DIR"):
+        if found := _clang_format_in_bin(Path(bin_dir)):
+            return found
+    if sdk_dir := values.get("TALOS_LLVM_INSTALL_DIR"):
+        if found := _clang_format_in_bin(Path(sdk_dir) / "bin"):
+            return found
+    if llvm_dir := values.get("LLVM_DIR"):
+        resolved = Path(llvm_dir).resolve()
+        if len(resolved.parents) > 2:
+            if found := _clang_format_in_bin(resolved.parents[2] / "bin"):
+                return found
+    return None
+
+
+def _clang_format_in_sdk_root(sdk_root: Path, version: str | None) -> str | None:
+    if not sdk_root.is_dir():
+        return None
+    patterns = (
+        [f"LLVM-{version}-*/bin/clang-format*"] if version else []
+    ) + ["LLVM-*/bin/clang-format*"]
+    for pattern in patterns:
+        for candidate in sorted(sdk_root.glob(pattern)):
+            if candidate.name in {"clang-format", "clang-format.exe"} and os.access(
+                candidate, os.X_OK
+            ):
+                return str(candidate)
+    return None
+
+
 def find_clang_format(repo: Path, explicit: str | None) -> str | None:
     if explicit:
         return explicit if Path(explicit).is_file() or shutil.which(explicit) else None
     env_bin = os.environ.get("CLANG_FORMAT")
     if env_bin and (Path(env_bin).is_file() or shutil.which(env_bin)):
         return env_bin
+    env_sdk = os.environ.get("TALOS_LLVM_INSTALL_DIR")
+    if env_sdk:
+        if found := _clang_format_in_bin(Path(env_sdk) / "bin"):
+            return found
     version = expected_llvm_version(repo)
-    sdk_root = repo / "build/llvm-mlir"
-    if sdk_root.is_dir():
-        patterns = (
-            [f"LLVM-{version}-*/bin/clang-format*"] if version else []
-        ) + ["LLVM-*/bin/clang-format*"]
-        for pattern in patterns:
-            for candidate in sorted(sdk_root.glob(pattern)):
-                if candidate.name in {"clang-format", "clang-format.exe"} and os.access(
-                    candidate, os.X_OK
-                ):
-                    return str(candidate)
+    if found := _clang_format_from_cmake_cache(repo):
+        return found
+    if found := _clang_format_in_sdk_root(repo / "build/llvm-mlir", version):
+        return found
+    common_raw = run_git(
+        repo, ["rev-parse", "--git-common-dir"], check=False
+    ).strip()
+    if common_raw:
+        common_dir = Path(common_raw)
+        if not common_dir.is_absolute():
+            common_dir = (repo / common_dir).resolve()
+        common_root = common_dir.parent
+        if common_root.resolve() != repo.resolve():
+            if found := _clang_format_from_cmake_cache(common_root):
+                return found
+            if found := _clang_format_in_sdk_root(
+                common_root / "build/llvm-mlir", version
+            ):
+                return found
     candidates = []
     if version:
         major = version.split(".")[0]
