@@ -8,7 +8,6 @@
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/Utils/InferIntRangeCommon.h"
-#include "mlir/Transforms/RegionUtils.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/SmallPtrSet.h"
 using namespace mlir;
@@ -980,8 +979,27 @@ SmallVector<BoundedLoop, 0> analyzeActivationBoundedLoops(Region &region) {
     sim::SimReturnOp::create(builder, term->getLoc(), ValueRange{});
     term->erase();
   }
-  IRRewriter rewriter(region.getContext());
-  (void)eraseUnreachableBlocks(rewriter, activation);
+  if (!activation.empty()) {
+    SmallPtrSet<Block *, 16> reachable;
+    SmallVector<Block *, 16> worklist{&activation.front()};
+    reachable.insert(&activation.front());
+    while (!worklist.empty()) {
+      Block *block = worklist.pop_back_val();
+      for (Block *successor : block->getSuccessors())
+        if (reachable.insert(successor).second)
+          worklist.push_back(successor);
+    }
+    SmallVector<Block *, 8> dead;
+    for (Block &block : activation)
+      if (!reachable.contains(&block))
+        dead.push_back(&block);
+    for (Block *block : dead) {
+      block->dropAllReferences();
+      block->dropAllDefinedValueUses();
+    }
+    for (Block *block : dead)
+      block->erase();
+  }
   auto loops = analyzeBoundedLoops(activation);
   for (auto &loop : loops) {
     loop.header = originals.lookup(loop.header);

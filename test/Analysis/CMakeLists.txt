@@ -53,6 +53,7 @@ add_mlir_library(TalosAnalysisTestPasses
   TalosToSimulation
   TalosScheduleTransforms
   TalosSimulationIR
+  TalosSimulationTransforms
   TalosSimulationToLLVMCoroutine
   MLIRArithDialect
   MLIRAsmParser

@@ -18,7 +18,6 @@
 #include "talos/Analysis/OverlapIndex.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
-#include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
@@ -28,6 +27,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Dialect/Simulation/Transforms/SourceMemoryForwarding.h"
 
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
@@ -2293,7 +2293,7 @@ uint64_t localizeActivationStorage(
     ++localized;
   }
   if (!forwardOnly.empty()) {
-    localized += analysis::forwardSourceMemoryLoads(
+    localized += sim::forwardSourceMemoryLoads(
         function, /*canonicalWrites=*/true,
         [&](Operation *operation) {
           auto root = resolveStorageRoot(
@@ -3921,9 +3921,9 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
       if (failed(simplifyKernel(kernel)))
         return bail("region: kernel simplification");
       if (graph.getVpi() == schedule::ComputeVPIMode::Off) {
-        analysis::forwardSourceMemoryLoads(kernel, /*canonicalWrites=*/true,
-                                           /*canForward=*/{}, &provenance,
-                                           &observers);
+        sim::forwardSourceMemoryLoads(kernel, /*canonicalWrites=*/true,
+                                      /*canForward=*/{}, &provenance,
+                                      &observers);
         if (failed(simplifyKernel(kernel)))
           return bail("region: kernel forwarding simplification");
       }

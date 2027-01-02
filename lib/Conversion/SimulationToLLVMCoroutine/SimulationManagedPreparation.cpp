@@ -11,6 +11,7 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/Transforms/ManagedClassLayout.h"
 #include "talos/Runtime/DescriptorMap.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -158,7 +159,7 @@ prepareManagedClassInventory(ModuleOp module,
       analysis::ManagedClassLayoutAnalysis::compute(
           classes.front()->getParentOfType<sim::SimDesignOp>(), dataLayout);
   if (failed(analyzed) ||
-      failed(analysis::materializeManagedClassFieldOffsets(*analyzed)))
+      failed(sim::materializeManagedClassFieldOffsets(*analyzed)))
     return failure();
   // Both tiers still have the sampled receivers here. Field symbols name
   // the declaring class even when a derived handle selects the property.

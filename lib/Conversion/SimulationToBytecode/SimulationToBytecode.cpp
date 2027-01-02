@@ -5,20 +5,20 @@
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
-#include "talos/Analysis/ClassBitstreamPlan.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
-#include "talos/Analysis/PostponedChangeAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Dialect/Simulation/Transforms/ClassBitstreamPlan.h"
+#include "talos/Dialect/Simulation/Transforms/VerifyPostponedChanges.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -302,7 +302,7 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   bool hasClassBitstreamSource =
       module && sim::has<sim::metadata::ClassBitstreamSource>(module);
   if (hasClassBitstreamSource &&
-      failed(analysis::materializeClassBitstreamPlan(design, dataLayout)))
+      failed(sim::materializeClassBitstreamPlan(design, dataLayout)))
     return failure();
   bool hasClassBitstream =
       module && runtime::has<runtime::ClassBitstreamBlob>(module);
@@ -363,7 +363,7 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   if (failed(encodeFunctions()))
     return failure();
   if (hasClassBitstream && options.requireBytecode &&
-      failed(analysis::bindClassBitstreamBytecodeSites(design)))
+      failed(sim::bindClassBitstreamBytecodeSites(design)))
     return failure();
   EncodedSimulationDesign result;
   result.bytecode = serializeBytecode();
@@ -1217,7 +1217,7 @@ public:
     if (failed(verifyFunctionalCoverageSchemaBeforeBackend(module)))
       return signalPassFailure();
     // Simulation IR can enter the compiler here (IEEE 1800-2023 4.4.2.9).
-    if (failed(analysis::verifyPostponedChanges(designs.front())))
+    if (failed(sim::verifyPostponedChanges(designs.front())))
       return signalPassFailure();
     SimulationBytecodeOptions options;
     options.vpi = vpi;

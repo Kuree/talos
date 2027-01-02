@@ -1,6 +1,6 @@
 //===- ClassBitstreamPlan.cpp - Canonical object cast metadata -----------===//
 
-#include "talos/Analysis/ClassBitstreamPlan.h"
+#include "talos/Dialect/Simulation/Transforms/ClassBitstreamPlan.h"
 
 #include "talos/Analysis/ClassBitstreamAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -24,7 +24,9 @@
 
 using namespace mlir;
 
-namespace talos::analysis {
+namespace talos::sim {
+using analysis::ClassBitstreamAnalysis;
+using analysis::ManagedClassLayoutAnalysis;
 namespace {
 
 constexpr uint32_t kBlobMagic = TALOS_RT_CLASS_BITSTREAM_BLOB_MAGIC;
@@ -546,4 +548,4 @@ LogicalResult bindClassBitstreamBytecodeSites(sim::SimDesignOp design) {
   return success();
 }
 
-} // namespace talos::analysis
+} // namespace talos::sim

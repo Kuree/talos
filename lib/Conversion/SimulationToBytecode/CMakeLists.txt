@@ -34,6 +34,7 @@ add_mlir_library(TalosSimulationToBytecode
   TalosCoverage
   TalosSimulationAnalysis
   TalosSimulationIR
+  TalosSimulationTransforms
   TalosSimulationToStandard
   MLIRArithDialect
   MLIRControlFlowDialect

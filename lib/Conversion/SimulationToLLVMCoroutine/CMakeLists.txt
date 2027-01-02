@@ -111,6 +111,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   TalosRuntimeIR
   TalosRuntimeToLLVM
   TalosSimulationIR
+  TalosSimulationTransforms
   TalosSimulationToRuntime
   TalosSimulationToStandard
   MLIRAnalysis

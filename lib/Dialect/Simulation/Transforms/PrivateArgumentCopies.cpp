@@ -8,6 +8,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/Transforms/VerifyPostponedChanges.h"
 #include "talos/Transforms/Passes.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -736,7 +737,7 @@ class TalosSimPrivateArgumentCopiesPass final
   /// has all its writes and already has its private copies: optimizations
   /// remove a write to what nothing reads.
   LogicalResult checkWrites() {
-    if (failed(analysis::verifyPostponedChanges(getOperation())))
+    if (failed(sim::verifyPostponedChanges(getOperation())))
       return failure();
     sim::mark<sim::metadata::PostponedChecked>(getOperation());
     return success();

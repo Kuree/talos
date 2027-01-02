@@ -23,7 +23,6 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PrivateStorageAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
-#include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -31,6 +30,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "talos/Dialect/Simulation/Transforms/ProcessCleanup.h"
+#include "talos/Dialect/Simulation/Transforms/SourceMemoryForwarding.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -901,9 +901,8 @@ struct TalosSimSimplifyBodiesPass
     analysis::ObserverWriteAnalysis observers(design, provenance);
     parallelFor(design.getContext(), 0, functions.size(), [&](size_t index) {
       sim::SimFuncOp function = functions[index];
-      analysis::forwardSourceMemoryLoads(function, canonicalWrites,
-                                         /*canForward=*/{}, &provenance,
-                                         &observers);
+      sim::forwardSourceMemoryLoads(function, canonicalWrites,
+                                    /*canForward=*/{}, &provenance, &observers);
       LogicBitAnalysis bits(function);
       analysis::DemandedBitAnalysis demanded(function);
       SmallVector<Operation *> constants;

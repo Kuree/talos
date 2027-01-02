@@ -14,7 +14,6 @@ add_mlir_library(TalosSimulationAnalysis
   ScalarEvolutionAnalysis.cpp
   IntegerRangeIPO.cpp
   ClassBitstreamAnalysis.cpp
-  ClassBitstreamPlan.cpp
   ClassDispatchAnalysis.cpp
   ClockInferenceAnalysis.cpp
   CombinationalDependencyAnalysis.cpp

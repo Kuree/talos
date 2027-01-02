@@ -63,14 +63,5 @@ private:
   llvm::DenseMap<mlir::Operation *, SubelementSnapshot> subelements;
   llvm::DenseMap<mlir::Operation *, SliceSnapshot> slices;
 };
-/// Apply the frozen dense must-value facts, retaining all canonical stores.
-/// canonicalWrites requires no external mutation or force/release boundary.
-/// An optional filter limits rewrites to loads whose mutation contract the
-/// caller has proved. Return the number of forwarded loads.
-uint64_t forwardSourceMemoryLoads(
-    sim::SimFuncOp function, bool canonicalWrites,
-    llvm::function_ref<bool(mlir::Operation *)> canForward = {},
-    const HandleDataflowAnalysis *designHandles = nullptr,
-    const ObserverWriteAnalysis *observers = nullptr);
 } // namespace talos::analysis
 #endif

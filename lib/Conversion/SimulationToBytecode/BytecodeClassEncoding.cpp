@@ -5,6 +5,7 @@
 #include "talos/Analysis/ManagedClassLayoutAnalysis.h"
 #include "talos/Analysis/NativeMethodEligibilityAnalysis.h"
 #include "talos/Analysis/SimulationStorageAnalysis.h"
+#include "talos/Dialect/Simulation/Transforms/ManagedClassLayout.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -18,7 +19,7 @@ LogicalResult Encoder::prepareClassLayouts() {
   FailureOr<analysis::ManagedClassLayoutAnalysis> layouts =
       analysis::ManagedClassLayoutAnalysis::compute(design, dataLayout);
   if (failed(layouts) ||
-      failed(analysis::materializeManagedClassFieldOffsets(*layouts)))
+      failed(sim::materializeManagedClassFieldOffsets(*layouts)))
     return failure();
   for (const analysis::ManagedClassLayoutAnalysis::Class &layout :
        layouts->classes) {

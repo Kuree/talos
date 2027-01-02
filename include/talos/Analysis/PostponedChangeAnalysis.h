@@ -4,8 +4,21 @@
 #define TALOS_ANALYSIS_POSTPONEDCHANGEANALYSIS_H
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace talos::analysis {
+
+/// Read-only classification of a simulation operation's forbidden Postponed
+/// region effect (IEEE 1800-2023 4.4.2.9).
+struct PostponedEffect {
+  mlir::Value reference;
+  llvm::StringRef action;
+  bool scheduled = false;
+};
+
+/// Classify the Postponed-region effect of `operation`. `root` is true when
+/// `operation` sits directly in the root monitor/strobe/sample function.
+PostponedEffect getPostponedEffect(mlir::Operation *operation, bool root);
 
 /// Each independent evaluation, including synchronous samples triggered
 /// by block events in the call graph. Return them in discovery order.
@@ -13,12 +26,6 @@ llvm::SmallVector<sim::SimFuncOp> postponedRoots(sim::SimDesignOp design);
 
 /// Whether a call needs a private body for the checks of 4.4.2.9.
 bool needsPostponedChecks(sim::SimFuncOp function);
-
-/// Diagnose unconditional writes to named storage and guard possible changes
-/// at the point of effect in the Postponed region (IEEE 1800-2023 4.4.2.9).
-/// Does nothing where talos-sim-private-argument-copies did it
-/// before: optimizations can remove a write or hide that it is private.
-mlir::LogicalResult verifyPostponedChanges(sim::SimDesignOp design);
 
 } // namespace talos::analysis
 

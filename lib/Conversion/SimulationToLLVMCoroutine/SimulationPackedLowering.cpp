@@ -16,7 +16,6 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
-#include "talos/Analysis/ClassBitstreamPlan.h"
 #include "talos/Analysis/IntegerRangeIPO.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationStorageAnalysis.h"
@@ -28,6 +27,7 @@
 #include "talos/Dialect/Runtime/RuntimeOps.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/Transforms/ClassBitstreamPlan.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -1511,7 +1511,7 @@ LogicalResult lowerPackedSimulationOperations(
     return failure();
   if (needsClassBitstreamABI &&
       !runtime::has<runtime::ClassBitstreamBlob>(module) &&
-      (!classBitstreamDesign || failed(analysis::materializeClassBitstreamPlan(
+      (!classBitstreamDesign || failed(sim::materializeClassBitstreamPlan(
                                     classBitstreamDesign, dataLayout))))
     return failure();
   if (needsClassBitstreamABI)

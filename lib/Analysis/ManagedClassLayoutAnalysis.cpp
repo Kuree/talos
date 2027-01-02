@@ -244,22 +244,4 @@ ManagedClassLayoutAnalysis::getBitstreamFields(const Class &layout) const {
   return result;
 }
 
-LogicalResult materializeManagedClassFieldOffsets(
-    const ManagedClassLayoutAnalysis &analysis) {
-  for (const ManagedClassLayoutAnalysis::Class &layout : analysis.classes) {
-    for (const ManagedClassLayoutAnalysis::Field &field : layout.fields) {
-      sim::SimClassFieldDeclOp declaration = field.declaration;
-      if (auto existing = declaration->getAttrOfType<IntegerAttr>("offset");
-          existing && existing.getValue().getZExtValue() != field.offset)
-        return declaration.emitOpError(
-            "field offset disagrees with the shared managed class layout");
-      declaration->setAttr(
-          "offset",
-          IntegerAttr::get(IntegerType::get(declaration.getContext(), 64),
-                           field.offset));
-    }
-  }
-  return success();
-}
-
 } // namespace talos::analysis

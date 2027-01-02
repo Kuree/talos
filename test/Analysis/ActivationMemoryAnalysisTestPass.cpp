@@ -13,8 +13,8 @@
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/ActivationRegionAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
-#include "talos/Analysis/SourceMemoryAnalysis.h"
 #include "talos/Dialect/Schedule/Transforms/NativeTransforms.h"
+#include "talos/Dialect/Simulation/Transforms/SourceMemoryForwarding.h"
 #include "talos/Transforms/GreedyRewrite.h"
 #include <memory>
 
@@ -56,7 +56,7 @@ public:
   void runOnOperation() final {
     getOperation().walk([&](talos::sim::SimFuncOp function) {
       if (!function.isExternal())
-        talos::analysis::forwardSourceMemoryLoads(function, true);
+        talos::sim::forwardSourceMemoryLoads(function, true);
     });
   }
 };

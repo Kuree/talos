@@ -62,9 +62,6 @@ private:
   llvm::DenseMap<uint64_t, unsigned> idIndices;
 };
 
-mlir::LogicalResult
-materializeManagedClassFieldOffsets(const ManagedClassLayoutAnalysis &analysis);
-
 } // namespace talos::analysis
 
 #endif // TALOS_ANALYSIS_MANAGEDCLASSLAYOUTANALYSIS_H

@@ -2,6 +2,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   AliasPortConnections.cpp
   AnnotateSteadyUnknown.cpp
   CaptureObserverValues.cpp
+  ClassBitstreamPlan.cpp
   CoalesceContinuousDrivers.cpp
   CompileRandomPlans.cpp
   CopyRefArguments.cpp
@@ -13,6 +14,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   EliminateDeadCaptures.cpp
   ExpandManagedSelects.cpp
   InsertGCPolls.cpp
+  ManagedClassLayout.cpp
   MarkContributionMirrors.cpp
   MarkStateOnlyWaits.cpp
   PrivateArgumentCopies.cpp
@@ -29,12 +31,14 @@ add_mlir_dialect_library(TalosSimulationTransforms
   ReportMonitorReads.cpp
   SCCP.cpp
   SimplifyBodies.cpp
+  SourceMemoryForwarding.cpp
   SpecializeWaits.cpp
   ResolveCallerRegions.cpp
   SymbolDCE.cpp
   ThreadSuspension.cpp
   TwoStateEvaluation.cpp
   UnrollBoundedLoops.cpp
+  VerifyPostponedChanges.cpp
 
   DEPENDS
   TalosSimulationPassIncGen
