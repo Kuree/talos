@@ -3282,10 +3282,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       twoStatePatternOperands.insert(node.rangeList().begin(),
                                      node.rangeList().end());
   } else if constexpr (std::same_as<T, slang::ast::ValueRangeExpression>) {
-    SET_OP_ATTR(RangeKind, ir::SVValueRangeKindAttr::get(
-                               builder.getContext(),
-                               static_cast<ir::SVValueRangeKind>(
-                                   static_cast<int>(node.rangeKind))));
+    SET_OP_ATTR(RangeKind,
+                ir::SVValueRangeKindAttr::get(builder.getContext(),
+                                              convertEnum(node.rangeKind)));
   } else if constexpr (std::same_as<T, slang::ast::DistExpression>) {
     SmallVector<int64_t> hasWeight;
     SmallVector<int64_t> weightKinds;

@@ -263,30 +263,73 @@ ir::SVBinaryOperator convertEnum(slang::ast::BinaryOperator op) {
 }
 
 ir::SVUniquePriorityCheck convertEnum(slang::ast::UniquePriorityCheck check) {
-  static_assert(static_cast<int>(slang::ast::UniquePriorityCheck::None) == 0 &&
-                static_cast<int>(slang::ast::UniquePriorityCheck::Priority) ==
-                    3);
-  return static_cast<ir::SVUniquePriorityCheck>(static_cast<int>(check));
+  switch (check) {
+  case slang::ast::UniquePriorityCheck::None:
+    return ir::SVUniquePriorityCheck::None;
+  case slang::ast::UniquePriorityCheck::Unique:
+    return ir::SVUniquePriorityCheck::Unique;
+  case slang::ast::UniquePriorityCheck::Unique0:
+    return ir::SVUniquePriorityCheck::Unique0;
+  case slang::ast::UniquePriorityCheck::Priority:
+    return ir::SVUniquePriorityCheck::Priority;
+  }
+  llvm_unreachable("unknown slang unique/priority check");
 }
 
 ir::SVCaseCondition convertEnum(slang::ast::CaseStatementCondition condition) {
-  static_assert(
-      static_cast<int>(slang::ast::CaseStatementCondition::Normal) == 0 &&
-      static_cast<int>(slang::ast::CaseStatementCondition::Inside) == 3);
-  return static_cast<ir::SVCaseCondition>(static_cast<int>(condition));
+  switch (condition) {
+  case slang::ast::CaseStatementCondition::Normal:
+    return ir::SVCaseCondition::Normal;
+  case slang::ast::CaseStatementCondition::WildcardXOrZ:
+    return ir::SVCaseCondition::WildcardXOrZ;
+  case slang::ast::CaseStatementCondition::WildcardJustZ:
+    return ir::SVCaseCondition::WildcardJustZ;
+  case slang::ast::CaseStatementCondition::Inside:
+    return ir::SVCaseCondition::Inside;
+  }
+  llvm_unreachable("unknown slang case condition");
+}
+
+ir::SVValueRangeKind convertEnum(slang::ast::ValueRangeKind kind) {
+  switch (kind) {
+  case slang::ast::ValueRangeKind::Simple:
+    return ir::SVValueRangeKind::Simple;
+  case slang::ast::ValueRangeKind::AbsoluteTolerance:
+    return ir::SVValueRangeKind::AbsoluteTolerance;
+  case slang::ast::ValueRangeKind::RelativeTolerance:
+    return ir::SVValueRangeKind::RelativeTolerance;
+  }
+  llvm_unreachable("unknown slang value range kind");
 }
 
 ir::SVAssertionKind convertEnum(slang::ast::AssertionKind kind) {
-  static_assert(static_cast<int>(slang::ast::AssertionKind::Assert) == 0 &&
-                static_cast<int>(slang::ast::AssertionKind::Expect) == 5);
-  return static_cast<ir::SVAssertionKind>(static_cast<int>(kind));
+  switch (kind) {
+  case slang::ast::AssertionKind::Assert:
+    return ir::SVAssertionKind::Assert;
+  case slang::ast::AssertionKind::Assume:
+    return ir::SVAssertionKind::Assume;
+  case slang::ast::AssertionKind::CoverProperty:
+    return ir::SVAssertionKind::CoverProperty;
+  case slang::ast::AssertionKind::CoverSequence:
+    return ir::SVAssertionKind::CoverSequence;
+  case slang::ast::AssertionKind::Restrict:
+    return ir::SVAssertionKind::Restrict;
+  case slang::ast::AssertionKind::Expect:
+    return ir::SVAssertionKind::Expect;
+  }
+  llvm_unreachable("unknown slang assertion kind");
 }
 
 ir::SVCoverageBinKind convertEnum(slang::ast::CoverageBinSymbol::BinKind kind) {
-  static_assert(static_cast<int>(slang::ast::CoverageBinSymbol::Bins) == 0 &&
-                static_cast<int>(slang::ast::CoverageBinSymbol::IgnoreBins) ==
-                    2);
-  return static_cast<ir::SVCoverageBinKind>(static_cast<int>(kind));
+  switch (kind) {
+  case slang::ast::CoverageBinSymbol::Bins:
+    return ir::SVCoverageBinKind::Bins;
+  case slang::ast::CoverageBinSymbol::IllegalBins:
+    return ir::SVCoverageBinKind::IllegalBins;
+  case slang::ast::CoverageBinSymbol::IgnoreBins:
+    return ir::SVCoverageBinKind::IgnoreBins;
+  }
+  llvm_unreachable("unknown slang coverage bin kind");
 }
 
 ir::EdgeKind convertEnum(slang::ast::EdgeKind edge) {
@@ -304,29 +347,49 @@ ir::EdgeKind convertEnum(slang::ast::EdgeKind edge) {
 }
 
 ir::SVRangeSelectionKind convertEnum(slang::ast::RangeSelectionKind kind) {
-  static_assert(static_cast<int>(slang::ast::RangeSelectionKind::Simple) == 0 &&
-                static_cast<int>(slang::ast::RangeSelectionKind::IndexedDown) ==
-                    2);
-  return static_cast<ir::SVRangeSelectionKind>(static_cast<int>(kind));
+  switch (kind) {
+  case slang::ast::RangeSelectionKind::Simple:
+    return ir::SVRangeSelectionKind::Simple;
+  case slang::ast::RangeSelectionKind::IndexedUp:
+    return ir::SVRangeSelectionKind::IndexedUp;
+  case slang::ast::RangeSelectionKind::IndexedDown:
+    return ir::SVRangeSelectionKind::IndexedDown;
+  }
+  llvm_unreachable("unknown slang range selection kind");
 }
 
 ir::SVVariableLifetime convertEnum(slang::ast::VariableLifetime lifetime) {
-  static_assert(static_cast<int>(slang::ast::VariableLifetime::Automatic) ==
-                    0 &&
-                static_cast<int>(slang::ast::VariableLifetime::Static) == 1);
-  return static_cast<ir::SVVariableLifetime>(static_cast<int>(lifetime));
+  switch (lifetime) {
+  case slang::ast::VariableLifetime::Automatic:
+    return ir::SVVariableLifetime::Automatic;
+  case slang::ast::VariableLifetime::Static:
+    return ir::SVVariableLifetime::Static;
+  }
+  llvm_unreachable("unknown slang variable lifetime");
 }
 
 ir::SVVisibility convertEnum(slang::ast::Visibility visibility) {
-  static_assert(static_cast<int>(slang::ast::Visibility::Public) == 0 &&
-                static_cast<int>(slang::ast::Visibility::Local) == 2);
-  return static_cast<ir::SVVisibility>(static_cast<int>(visibility));
+  switch (visibility) {
+  case slang::ast::Visibility::Public:
+    return ir::SVVisibility::Public;
+  case slang::ast::Visibility::Protected:
+    return ir::SVVisibility::Protected;
+  case slang::ast::Visibility::Local:
+    return ir::SVVisibility::Local;
+  }
+  llvm_unreachable("unknown slang visibility");
 }
 
 ir::SVRandMode convertEnum(slang::ast::RandMode mode) {
-  static_assert(static_cast<int>(slang::ast::RandMode::None) == 0 &&
-                static_cast<int>(slang::ast::RandMode::RandC) == 2);
-  return static_cast<ir::SVRandMode>(static_cast<int>(mode));
+  switch (mode) {
+  case slang::ast::RandMode::None:
+    return ir::SVRandMode::None;
+  case slang::ast::RandMode::Rand:
+    return ir::SVRandMode::Rand;
+  case slang::ast::RandMode::RandC:
+    return ir::SVRandMode::RandC;
+  }
+  llvm_unreachable("unknown slang rand mode");
 }
 
 ir::SVIntegralFlavor convertEnum(slang::ast::ScalarType::Kind kind) {
@@ -360,52 +423,138 @@ ir::SVIntegralFlavor convertEnum(slang::ast::PredefinedIntegerType::Kind kind) {
 }
 
 ir::SVNetKind convertEnum(slang::ast::NetType::NetKind kind) {
-  static_assert(static_cast<int>(slang::ast::NetType::Unknown) == 0 &&
-                static_cast<int>(slang::ast::NetType::UserDefined) == 14);
-  return static_cast<ir::SVNetKind>(static_cast<int>(kind));
+  switch (kind) {
+  case slang::ast::NetType::Unknown:
+    return ir::SVNetKind::Unknown;
+  case slang::ast::NetType::Wire:
+    return ir::SVNetKind::Wire;
+  case slang::ast::NetType::WAnd:
+    return ir::SVNetKind::WAnd;
+  case slang::ast::NetType::WOr:
+    return ir::SVNetKind::WOr;
+  case slang::ast::NetType::Tri:
+    return ir::SVNetKind::Tri;
+  case slang::ast::NetType::TriAnd:
+    return ir::SVNetKind::TriAnd;
+  case slang::ast::NetType::TriOr:
+    return ir::SVNetKind::TriOr;
+  case slang::ast::NetType::Tri0:
+    return ir::SVNetKind::Tri0;
+  case slang::ast::NetType::Tri1:
+    return ir::SVNetKind::Tri1;
+  case slang::ast::NetType::TriReg:
+    return ir::SVNetKind::TriReg;
+  case slang::ast::NetType::Supply0:
+    return ir::SVNetKind::Supply0;
+  case slang::ast::NetType::Supply1:
+    return ir::SVNetKind::Supply1;
+  case slang::ast::NetType::UWire:
+    return ir::SVNetKind::UWire;
+  case slang::ast::NetType::Interconnect:
+    return ir::SVNetKind::Interconnect;
+  case slang::ast::NetType::UserDefined:
+    return ir::SVNetKind::UserDefined;
+  }
+  llvm_unreachable("unknown slang net kind");
 }
 
 ir::SVCoverageTransitionRepeatKind
 convertEnum(slang::ast::CoverageBinSymbol::TransRangeList::RepeatKind kind) {
   using Source = slang::ast::CoverageBinSymbol::TransRangeList;
-  static_assert(static_cast<int>(Source::None) == 0 &&
-                static_cast<int>(Source::Consecutive) == 1 &&
-                static_cast<int>(Source::Nonconsecutive) == 2 &&
-                static_cast<int>(Source::GoTo) == 3);
-  return static_cast<ir::SVCoverageTransitionRepeatKind>(
-      static_cast<int>(kind));
+  switch (kind) {
+  case Source::None:
+    return ir::SVCoverageTransitionRepeatKind::None;
+  case Source::Consecutive:
+    return ir::SVCoverageTransitionRepeatKind::Consecutive;
+  case Source::Nonconsecutive:
+    return ir::SVCoverageTransitionRepeatKind::Nonconsecutive;
+  case Source::GoTo:
+    return ir::SVCoverageTransitionRepeatKind::GoTo;
+  }
+  llvm_unreachable("unknown slang transition repeat kind");
 }
 
 ir::SVNetExpansionHint convertEnum(slang::ast::NetSymbol::ExpansionHint hint) {
-  static_assert(static_cast<int>(slang::ast::NetSymbol::None) == 0 &&
-                static_cast<int>(slang::ast::NetSymbol::Vectored) == 1 &&
-                static_cast<int>(slang::ast::NetSymbol::Scalared) == 2);
-  return static_cast<ir::SVNetExpansionHint>(static_cast<int>(hint));
+  switch (hint) {
+  case slang::ast::NetSymbol::None:
+    return ir::SVNetExpansionHint::None;
+  case slang::ast::NetSymbol::Vectored:
+    return ir::SVNetExpansionHint::Vectored;
+  case slang::ast::NetSymbol::Scalared:
+    return ir::SVNetExpansionHint::Scalared;
+  }
+  llvm_unreachable("unknown slang net expansion hint");
 }
 
 ir::SVAssertionUnaryOperator
 convertEnum(slang::ast::UnaryAssertionOperator op) {
-  static_assert(
-      static_cast<int>(slang::ast::UnaryAssertionOperator::Not) == 0 &&
-      static_cast<int>(slang::ast::UnaryAssertionOperator::SEventually) == 6);
-  return static_cast<ir::SVAssertionUnaryOperator>(static_cast<int>(op));
+  switch (op) {
+  case slang::ast::UnaryAssertionOperator::Not:
+    return ir::SVAssertionUnaryOperator::Not;
+  case slang::ast::UnaryAssertionOperator::NextTime:
+    return ir::SVAssertionUnaryOperator::NextTime;
+  case slang::ast::UnaryAssertionOperator::SNextTime:
+    return ir::SVAssertionUnaryOperator::SNextTime;
+  case slang::ast::UnaryAssertionOperator::Always:
+    return ir::SVAssertionUnaryOperator::Always;
+  case slang::ast::UnaryAssertionOperator::SAlways:
+    return ir::SVAssertionUnaryOperator::SAlways;
+  case slang::ast::UnaryAssertionOperator::Eventually:
+    return ir::SVAssertionUnaryOperator::Eventually;
+  case slang::ast::UnaryAssertionOperator::SEventually:
+    return ir::SVAssertionUnaryOperator::SEventually;
+  }
+  llvm_unreachable("unknown slang unary assertion operator");
 }
 
 ir::SVAssertionBinaryOperator
 convertEnum(slang::ast::BinaryAssertionOperator op) {
-  static_assert(
-      static_cast<int>(slang::ast::BinaryAssertionOperator::And) == 0 &&
-      static_cast<int>(
-          slang::ast::BinaryAssertionOperator::NonOverlappedFollowedBy) == 14);
-  return static_cast<ir::SVAssertionBinaryOperator>(static_cast<int>(op));
+  switch (op) {
+  case slang::ast::BinaryAssertionOperator::And:
+    return ir::SVAssertionBinaryOperator::And;
+  case slang::ast::BinaryAssertionOperator::Or:
+    return ir::SVAssertionBinaryOperator::Or;
+  case slang::ast::BinaryAssertionOperator::Intersect:
+    return ir::SVAssertionBinaryOperator::Intersect;
+  case slang::ast::BinaryAssertionOperator::Throughout:
+    return ir::SVAssertionBinaryOperator::Throughout;
+  case slang::ast::BinaryAssertionOperator::Within:
+    return ir::SVAssertionBinaryOperator::Within;
+  case slang::ast::BinaryAssertionOperator::Iff:
+    return ir::SVAssertionBinaryOperator::Iff;
+  case slang::ast::BinaryAssertionOperator::Until:
+    return ir::SVAssertionBinaryOperator::Until;
+  case slang::ast::BinaryAssertionOperator::SUntil:
+    return ir::SVAssertionBinaryOperator::SUntil;
+  case slang::ast::BinaryAssertionOperator::UntilWith:
+    return ir::SVAssertionBinaryOperator::UntilWith;
+  case slang::ast::BinaryAssertionOperator::SUntilWith:
+    return ir::SVAssertionBinaryOperator::SUntilWith;
+  case slang::ast::BinaryAssertionOperator::Implies:
+    return ir::SVAssertionBinaryOperator::Implies;
+  case slang::ast::BinaryAssertionOperator::OverlappedImplication:
+    return ir::SVAssertionBinaryOperator::OverlappedImplication;
+  case slang::ast::BinaryAssertionOperator::NonOverlappedImplication:
+    return ir::SVAssertionBinaryOperator::NonOverlappedImplication;
+  case slang::ast::BinaryAssertionOperator::OverlappedFollowedBy:
+    return ir::SVAssertionBinaryOperator::OverlappedFollowedBy;
+  case slang::ast::BinaryAssertionOperator::NonOverlappedFollowedBy:
+    return ir::SVAssertionBinaryOperator::NonOverlappedFollowedBy;
+  }
+  llvm_unreachable("unknown slang binary assertion operator");
 }
 
 ir::SVSequenceRepetitionKind
 convertEnum(slang::ast::SequenceRepetition::Kind kind) {
-  static_assert(static_cast<int>(slang::ast::SequenceRepetition::Consecutive) ==
-                    0 &&
-                static_cast<int>(slang::ast::SequenceRepetition::GoTo) == 2);
-  return static_cast<ir::SVSequenceRepetitionKind>(static_cast<int>(kind));
+  switch (kind) {
+  case slang::ast::SequenceRepetition::Consecutive:
+    return ir::SVSequenceRepetitionKind::Consecutive;
+  case slang::ast::SequenceRepetition::Nonconsecutive:
+    return ir::SVSequenceRepetitionKind::Nonconsecutive;
+  case slang::ast::SequenceRepetition::GoTo:
+    return ir::SVSequenceRepetitionKind::GoTo;
+  }
+  llvm_unreachable("unknown slang sequence repetition kind");
 }
 
 SlangTypeConverter::SlangTypeConverter(

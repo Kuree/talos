@@ -17,11 +17,11 @@ def TalosDialect : Dialect {
 
   let summary = "Elaborated SystemVerilog semantics";
   let description = [{
-    `talos` receives the elaborated `slang` dialect. Its `talos.sv.*`
-    operations preserve source identity, resolved references, declared types,
-    and hierarchy as an attribute-and-region tree. It also defines typed
-    semantic operations for four-state values, references and nets, processes,
-    classes, containers, randomization, and runtime services.
+    `talos` holds the elaborated SystemVerilog semantic IR imported from slang.
+    Its `talos.sv.*` operations preserve source identity, resolved references,
+    declared types, and hierarchy as an attribute-and-region tree. It also
+    defines typed semantic operations for four-state values, references and
+    nets, processes, classes, containers, randomization, and runtime services.
 
     Talos-to-Simulation lowering produces the executable `simulation`
     dialect, with isolated SSA code units, explicit effects, and flattened

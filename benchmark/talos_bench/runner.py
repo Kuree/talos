@@ -409,16 +409,16 @@ def compile_frontend(talos: str, sources: list[str], output: str,
                      cwd: str | None = None) -> CompileResult:
     """Preprocess, parse, and elaborate sources without lowering a simulator.
 
-    ``-emit-slang`` stops after the elaborated frontend IR. This is the closest
-    phase boundary Talos exposes for preprocessing, parsing, and elaboration
-    conformance tests, and avoids turning compile-only tests into native-runtime
-    tests.
+    ``-emit-talos`` stops after the finalized elaborated frontend IR. This is
+    the closest phase boundary Talos exposes for preprocessing, parsing, and
+    elaboration conformance tests, and avoids turning compile-only tests into
+    native-runtime tests.
     """
     command = [talos]
     if single_unit:
         command.append("--single-unit")
     command += [
-        f"--std={std}", *extra_flags, *sources, "-emit-slang", "-o", output,
+        f"--std={std}", *extra_flags, *sources, "-emit-talos", "-o", output,
     ]
     try:
         result = _run_with_retry(command, timeout, cwd=cwd)

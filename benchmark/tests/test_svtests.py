@@ -808,7 +808,7 @@ class BenchmarkRunnerTest(unittest.TestCase):
 
         self.assertTrue(result.ok)
         command = run.call_args.args[0]
-        self.assertIn("-emit-slang", command)
+        self.assertIn("-emit-talos", command)
         self.assertIn("--single-unit", command)
         self.assertEqual(run.call_args.args[1], 12)
         self.assertEqual(run.call_args.kwargs["cwd"], "fixture")
@@ -829,7 +829,7 @@ class BenchmarkRunnerTest(unittest.TestCase):
         self.assertTrue(result.ok)
         command = run.call_args.args[0]
         self.assertIn("-E", command)
-        self.assertNotIn("-emit-slang", command)
+        self.assertNotIn("-emit-talos", command)
         self.assertIn("--single-unit", command)
         self.assertEqual(run.call_args.args[1], 12)
 

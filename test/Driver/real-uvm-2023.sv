@@ -37,5 +37,4 @@ endmodule
 // CHECK: hierarchical_name = "talos_uvm_test::run_phase"
 // CHECK: talos.sv.timing.delay
 // CHECK: talos.sv.symbol.instance
-// CHECK-NOT: slang.
-// CHECK-NOT: !slang.
+// CHECK-NOT: !talos.error

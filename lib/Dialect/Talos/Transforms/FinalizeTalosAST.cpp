@@ -26,24 +26,46 @@ namespace {
 class TalosASTFinalizer {
 public:
   LogicalResult run(ModuleOp module, bool &changed) {
-    for (NamedAttribute attribute : module->getAttrs()) {
-      if (!isLegalAttribute(attribute.getValue()))
-        return module.emitError(
-            "module attribute contains an unresolved error type");
-    }
-    return visit(module.getOperation(), changed);
+    if (!hasLegalTypesAndAttributes(module))
+      return module.emitError(
+          "module attribute contains an unresolved error type");
+    for (Operation &nested : llvm::make_early_inc_range(*module.getBody()))
+      if (failed(visit(&nested, changed)))
+        return failure();
+    return success();
+  }
+
+  LogicalResult verifyOnly(ModuleOp module) {
+    if (!hasLegalTypesAndAttributes(module))
+      return module.emitError(
+          "module attribute contains an unresolved error type");
+    return module.walk([&](Operation *op) {
+                   if (op == module.getOperation())
+                     return WalkResult::advance();
+                   if (op->hasTrait<OpTrait::RejectInvalidSemanticNode>() ||
+                       !hasLegalTypesAndAttributes(op)) {
+                     op->emitError()
+                         << "failed to finalize operation '" << op->getName()
+                         << "': unresolved error type or invalid semantic "
+                            "sentinel";
+                     return WalkResult::interrupt();
+                   }
+                   return WalkResult::advance();
+                 }).wasInterrupted()
+               ? failure()
+               : success();
   }
 
 private:
   static bool containsErrorType(Type type) {
     if (!type)
       return false;
-    bool hasError = false;
-    type.walk([&](Type nested) {
-      if (isa<ir::ErrorType>(nested))
-        hasError = true;
-    });
-    return hasError;
+    return type
+        .walk([](Type nested) {
+          return isa<ir::ErrorType>(nested) ? WalkResult::interrupt()
+                                            : WalkResult::advance();
+        })
+        .wasInterrupted();
   }
 
   bool isLegalAttribute(Attribute attribute) {
@@ -55,11 +77,13 @@ private:
     auto [entry, inserted] = legalAttributes.try_emplace(attribute, true);
     if (!inserted)
       return entry->second;
-    bool legal = true;
-    attribute.walk([&](Type type) {
-      if (isa<ir::ErrorType>(type))
-        legal = false;
-    });
+    bool legal = !attribute
+                      .walk([](Type type) {
+                        return isa<ir::ErrorType>(type)
+                                   ? WalkResult::interrupt()
+                                   : WalkResult::advance();
+                      })
+                      .wasInterrupted();
     entry->second = legal;
     return legal;
   }
@@ -144,11 +168,6 @@ private:
         changed = true;
         return success();
       }
-      // Binding provenance is an opt-in frontend report surface. Drop it so
-      // executable IR is identical whether or not reporting was requested.
-      changed |= stripBindingProvenance(instance);
-    } else if (auto checker = dyn_cast<ir::SVCheckerInstanceSymbolOp>(op)) {
-      changed |= stripBindingProvenance(checker);
     } else if (isa<ir::SVGenerateBlockSymbolOp>(op)) {
       if (auto inactive = op->getAttrOfType<BoolAttr>("is_uninstantiated");
           inactive && inactive.getValue()) {
@@ -163,6 +182,14 @@ private:
       return op->emitError()
              << "failed to finalize operation '" << op->getName()
              << "': unresolved error type or invalid semantic sentinel";
+    }
+
+    if (auto instance = dyn_cast<ir::SVInstanceSymbolOp>(op)) {
+      // Binding provenance is an opt-in frontend report surface. Drop it so
+      // executable IR is identical whether or not reporting was requested.
+      changed |= stripBindingProvenance(instance);
+    } else if (auto checker = dyn_cast<ir::SVCheckerInstanceSymbolOp>(op)) {
+      changed |= stripBindingProvenance(checker);
     }
 
     for (Region &region : op->getRegions())
@@ -192,5 +219,10 @@ public:
 };
 
 } // namespace
+
+LogicalResult verifyFinalizedTalosAST(ModuleOp module) {
+  TalosASTFinalizer finalizer;
+  return finalizer.verifyOnly(module);
+}
 
 } // namespace talos

@@ -175,7 +175,7 @@ RULES: list[tuple[str, str, str]] = [
      "Invalid formatted-input arity", "Strictness"),
     (r"invalid operands to binary expression",
      "Frontend type error", "Frontend"),
-    (r"failed to legalize operation 'slang\.symbol\.parameter'",
+    (r"failed to (?:legalize|finalize) operation '(?:slang|talos\.sv)\.symbol\.parameter'",
      "Required-parameter automatic root", "Frontend"),
     (r"primitive table row duplicates a set of inputs with a different"
      r" specified output value",

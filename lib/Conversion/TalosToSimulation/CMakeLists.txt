@@ -108,6 +108,7 @@ add_mlir_library(TalosToSimulation
 
   LINK_LIBS PUBLIC
   TalosIR
+  TalosDialectTransforms
   TalosUPF
   TalosCoverage
   TalosSAIFIR

@@ -110,6 +110,7 @@ ir::SVDefinitionKind convertEnum(slang::ast::DefinitionKind kind);
 ir::SVProceduralBlockKind convertEnum(slang::ast::ProceduralBlockKind kind);
 ir::SVStatementBlockKind convertEnum(slang::ast::StatementBlockKind kind);
 ir::SVSubroutineKind convertEnum(slang::ast::SubroutineKind kind);
+ir::SVValueRangeKind convertEnum(slang::ast::ValueRangeKind kind);
 ir::SVUnaryOperator convertEnum(slang::ast::UnaryOperator op);
 ir::SVBinaryOperator convertEnum(slang::ast::BinaryOperator op);
 ir::SVUniquePriorityCheck convertEnum(slang::ast::UniquePriorityCheck check);

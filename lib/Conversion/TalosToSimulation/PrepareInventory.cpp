@@ -29,6 +29,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
+#include "talos/Dialect/Talos/Transforms/Passes.h"
 #include "talos/Dialect/UPF/UPFOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -2511,6 +2512,10 @@ public:
   using Base::Base;
 
   void runOnOperation() override {
+    if (failed(verifyFinalizedTalosAST(getOperation()))) {
+      signalPassFailure();
+      return;
+    }
     simlowering::SemanticInventory inventory(
         getOperation(), pruneUnusedCoverage, preserveVPIMethodBindings);
     inventory.run();

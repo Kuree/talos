@@ -22,7 +22,7 @@
 namespace mlir::OpTrait {
 
 /// Marks an elaborated SystemVerilog AST node: an attribute-and-region tree
-/// node imported from the frontend. Both semantic dialects also own lowered
+/// node imported from the frontend. The `talos` dialect also owns lowered
 /// value operations, so dialect membership alone does not identify the AST.
 template <typename ConcreteType>
 class SemanticASTNode : public TraitBase<ConcreteType, SemanticASTNode> {};
