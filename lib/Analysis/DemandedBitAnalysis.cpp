@@ -3,13 +3,14 @@
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Analysis/LogicBitTransfer.h"
 #include "talos/Analysis/UnknownBitGeometry.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Interfaces/LogicTransferInterface.h"
 using namespace mlir;
 namespace talos::analysis {
 namespace {
@@ -78,14 +79,9 @@ public:
     if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op))
       supported = isa<sim::PackedArrayType, sim::PackedStructType>(
           extract.getInput().getType());
-    if (auto binary = dyn_cast<sim::SimLogicBinaryOp>(op))
-      supported = binary.getKind() == sim::BinaryKind::And ||
-                  binary.getKind() == sim::BinaryKind::Or ||
-                  binary.getKind() == sim::BinaryKind::Xor ||
-                  binary.getKind() == sim::BinaryKind::Xnor;
-    if (auto unary = dyn_cast<sim::SimLogicUnaryOp>(op))
-      supported =
-          unary.getKind() == sim::UnaryKind::Plus || unary.isBitwiseNegation();
+    if (auto transfer = dyn_cast<LogicTransferOpInterface>(op);
+        transfer && transfer.isBitwiseLogic())
+      supported = true;
     if (!supported || results.size() != 1)
       return full();
     if (!results.front()->getValue().bits)
@@ -103,35 +99,23 @@ public:
     if (sim::getPackedWidth(op->getResult(0).getType()) != mask.getBitWidth())
       return full();
     if (isa<arith::ShRUIOp, arith::ShRSIOp, sim::SimLogicShiftOp>(op)) {
-      APInt amount;
-      Value rhs = op->getOperand(1);
-      if (auto constant = rhs.getDefiningOp<sim::SimLogicConstantOp>()) {
-        if (!constant.getUnknown().isZero())
-          return full();
-        amount = constant.getValue();
-      } else if (!matchPattern(rhs, m_ConstantInt(&amount)))
-        return full();
       auto shift = dyn_cast<sim::SimLogicShiftOp>(op);
-      if ((shift && shift.getKind() == sim::ShiftKind::Left) ||
-          amount.uge(mask.getBitWidth()))
+      if (shift && shift.getKind() == sim::ShiftKind::Left)
+        return full();
+      std::optional<unsigned> n =
+          bits::getConstantShiftAmount(op->getOperand(1), mask.getBitWidth());
+      if (!n || *n >= mask.getBitWidth())
         return full();
       // Arithmetic right shift replicates the sign bit (11.4.10).
-      unsigned n = amount.getZExtValue();
-      APInt input = mask.shl(n);
-      if ((isa<arith::ShRSIOp>(op) ||
-           (shift && shift.getKind() == sim::ShiftKind::RightArith)) &&
-          n && !mask.lshr(mask.getBitWidth() - n).isZero())
-        input.setSignBit();
-      put(0, input);
+      bool isArith = isa<arith::ShRSIOp>(op) ||
+                     (shift && shift.getKind() == sim::ShiftKind::RightArith);
+      put(0, bits::demandRightShiftBits(mask, *n, isArith));
       setToExitState(operands[1]);
     } else if (isa<arith::TruncIOp, arith::ExtSIOp, arith::ExtUIOp>(op)) {
       unsigned width = bitWidth(op->getOperand(0));
       if (sim::getPackedWidth(op->getOperand(0).getType()) != width)
         return full();
-      APInt input = mask.zextOrTrunc(width);
-      if (isa<arith::ExtSIOp>(op) && !mask.lshr(width).isZero())
-        input.setSignBit();
-      put(0, input);
+      put(0, bits::demandResizeBits(mask, width, isa<arith::ExtSIOp>(op)));
     } else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op)) {
       // Packed element ordinals follow the declared shape, not host byte
       // offsets (IEEE 1800-2023 7.2.1, 7.4.1). Undemanded bits, including
@@ -139,49 +123,47 @@ public:
       unsigned width = bitWidth(extract.getInput());
       if (sim::getPackedWidth(extract.getInput().getType()) != width)
         return full();
-      auto placement = bits::subelementPlacement(extract.getInput().getType(),
-                                                 extract.getIndex(), width);
-      if (!placement || placement->second != mask.getBitWidth())
+      std::optional<APInt> input = bits::demandAggregateExtractBits(
+          extract.getInput().getType(), mask, width, extract.getIndex());
+      if (!input)
         return full();
-      APInt input(width, 0);
-      input.insertBits(mask, placement->first);
-      put(0, input);
+      put(0, *input);
     } else if (auto extract = dyn_cast<sim::SimLogicExtractOp>(op)) {
       unsigned width = bitWidth(extract.getInput());
       if (sim::getPackedWidth(extract.getInput().getType()) != width)
         return full();
-      APInt input(width, 0);
-      if (mask.getBitWidth() > input.getBitWidth() ||
-          extract.getLowBit() > input.getBitWidth() - mask.getBitWidth())
+      std::optional<APInt> input =
+          bits::demandExtractBits(mask, width, extract.getLowBit());
+      if (!input)
         return full();
-      input.insertBits(mask, extract.getLowBit());
-      put(0, input);
+      put(0, *input);
     } else if (isa<sim::SimLogicConcatOp>(op)) {
-      unsigned high = mask.getBitWidth();
-      for (auto [index, value] : llvm::enumerate(op->getOperands())) {
-        unsigned width = bitWidth(value);
-        if (width > high)
-          return full();
-        high -= width;
-        put(index, mask.extractBits(width, high));
-      }
-    } else if (auto insert = dyn_cast<sim::SimLogicInsertOp>(op)) {
-      unsigned width = bitWidth(insert.getReplacement()),
-               low = insert.getLowBit();
-      if (width > mask.getBitWidth() || low > mask.getBitWidth() - width)
+      SmallVector<unsigned, 4> partWidths;
+      partWidths.reserve(op->getNumOperands());
+      for (Value value : op->getOperands())
+        partWidths.push_back(bitWidth(value));
+      std::optional<SmallVector<APInt>> parts =
+          bits::demandConcatBits(mask, partWidths);
+      if (!parts)
         return full();
-      APInt input = mask;
-      input.clearBits(low, low + width);
-      put(0, input);
-      put(1, mask.extractBits(width, low));
+      for (auto [index, part] : llvm::enumerate(*parts))
+        put(index, part);
+    } else if (auto insert = dyn_cast<sim::SimLogicInsertOp>(op)) {
+      std::optional<std::pair<APInt, APInt>> split = bits::demandInsertBits(
+          mask, bitWidth(insert.getReplacement()), insert.getLowBit());
+      if (!split)
+        return full();
+      put(0, split->first);
+      put(1, split->second);
     } else if (auto select = dyn_cast<SelectLikeOpInterface>(op)) {
       // Every demanded result bit demands the same bit in both alternatives.
       // The predicate stays fully observed, including when it selects Z.
       // Interfaces identify values, not operand positions. An implementation
       // can order its operands differently or reuse a value in several roles.
-      for (auto [index, value] : llvm::enumerate(op->getOperands())) {
-        if (value != select.getCondition() &&
-            (value == select.getTrueValue() || value == select.getFalseValue()))
+      SmallVector<unsigned, 2> alternatives =
+          bits::getSelectAlternativeIndices(select);
+      for (unsigned index = 0; index != op->getNumOperands(); ++index) {
+        if (llvm::is_contained(alternatives, index))
           put(index, mask);
         else
           setToExitState(operands[index]);
@@ -190,11 +172,7 @@ public:
       unsigned width = bitWidth(resize.getInput());
       if (sim::getPackedWidth(resize.getInput().getType()) != width)
         return full();
-      APInt input = mask.zextOrTrunc(width);
-      if (resize.getIsSigned() && width < mask.getBitWidth() &&
-          !mask.lshr(width).isZero())
-        input.setBit(width - 1);
-      put(0, input);
+      put(0, bits::demandResizeBits(mask, width, resize.getIsSigned()));
     } else {
       for (unsigned index = 0; index < operands.size(); ++index)
         put(index, mask);

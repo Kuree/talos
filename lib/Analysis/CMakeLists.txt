@@ -22,6 +22,7 @@ add_mlir_library(TalosSimulationAnalysis
   EvaluationStorageAnalysis.cpp
   FormalEffectAnalysis.cpp
   LogicBitAnalysis.cpp
+  LogicBitTransfer.cpp
   LocalStorageAnalysis.cpp
   LocalUnknownAnalysis.cpp
   SymbolUses.cpp

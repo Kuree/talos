@@ -57,7 +57,9 @@ void SimLogicClog2Op::inferResultRangesFromOptional(
                                   APInt(32, 0), APInt(32, maximum))));
 }
 
-bool SimLogicUnaryOp::isBitwiseLogic() { return isBitwiseNegation(); }
+bool SimLogicUnaryOp::isBitwiseLogic() {
+  return getKind() == UnaryKind::Plus || isBitwiseNegation();
+}
 
 bool SimLogicReductionOp::isReductionLogic() { return true; }
 

@@ -4,6 +4,7 @@
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "talos/Analysis/LogicBitTransfer.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -138,39 +139,53 @@ SparseLogicBitAnalysis::visitOperation(Operation *op,
   } else if (auto extract = value.getDefiningOp<sim::SimLogicExtractOp>()) {
     auto input = operand(extract.getInput());
     unsigned low = extract.getLowBit();
-    result.zero = input.zero.extractBits(width, low);
-    result.one = input.one.extractBits(width, low);
-    result.known = input.known.extractBits(width, low);
+    if (auto z = analysis::bits::transferExtractBits(input.zero, low, width))
+      result.zero = std::move(*z);
+    if (auto o = analysis::bits::transferExtractBits(input.one, low, width))
+      result.one = std::move(*o);
+    if (auto k = analysis::bits::transferExtractBits(input.known, low, width))
+      result.known = std::move(*k);
   } else if (auto concat = value.getDefiningOp<sim::SimLogicConcatOp>()) {
-    unsigned low = width;
+    SmallVector<APInt, 4> zeros, ones, knowns;
+    zeros.reserve(concat.getInputs().size());
+    ones.reserve(concat.getInputs().size());
+    knowns.reserve(concat.getInputs().size());
     for (Value input : concat.getInputs()) {
       auto bits = operand(input);
-      low -= bits.known.getBitWidth();
-      result.zero.insertBits(bits.zero, low);
-      result.one.insertBits(bits.one, low);
-      result.known.insertBits(bits.known, low);
+      zeros.push_back(bits.zero);
+      ones.push_back(bits.one);
+      knowns.push_back(bits.known);
     }
+    if (auto z = analysis::bits::transferConcatBits(zeros, width))
+      result.zero = std::move(*z);
+    if (auto o = analysis::bits::transferConcatBits(ones, width))
+      result.one = std::move(*o);
+    if (auto k = analysis::bits::transferConcatBits(knowns, width))
+      result.known = std::move(*k);
   } else if (auto insert = value.getDefiningOp<sim::SimLogicInsertOp>()) {
-    result = operand(insert.getInput());
+    auto base = operand(insert.getInput());
     auto replacement = operand(insert.getReplacement());
-    result.zero.insertBits(replacement.zero, insert.getLowBit());
-    result.one.insertBits(replacement.one, insert.getLowBit());
-    result.known.insertBits(replacement.known, insert.getLowBit());
+    unsigned low = insert.getLowBit();
+    if (auto z = analysis::bits::transferInsertBits(base.zero, replacement.zero,
+                                                    low))
+      result.zero = std::move(*z);
+    if (auto o =
+            analysis::bits::transferInsertBits(base.one, replacement.one, low))
+      result.one = std::move(*o);
+    if (auto k = analysis::bits::transferInsertBits(base.known,
+                                                    replacement.known, low))
+      result.known = std::move(*k);
   } else if (auto resize = value.getDefiningOp<sim::SimLogicResizeOp>()) {
     auto input = operand(resize.getInput());
-    auto extend = [&](const APInt &bits) {
-      return resize.getIsSigned() ? bits.sextOrTrunc(width)
-                                  : bits.zextOrTrunc(width);
-    };
-    result.zero = extend(input.zero);
-    result.one = extend(input.one);
-    result.known = extend(input.known);
-    if (!resize.getIsSigned() && width > input.known.getBitWidth()) {
-      result.zero.setBits(input.known.getBitWidth(), width);
-      result.known.setBits(input.known.getBitWidth(), width);
-    }
+    bool isSigned = resize.getIsSigned();
+    result.zero = analysis::bits::transferResizeMask(
+        input.zero, width, isSigned, /*zeroExtendFill=*/true);
+    result.one = analysis::bits::transferResizeMask(input.one, width, isSigned,
+                                                    /*zeroExtendFill=*/false);
+    result.known = analysis::bits::transferResizeMask(
+        input.known, width, isSigned, /*zeroExtendFill=*/true);
   } else if (auto unary = value.getDefiningOp<sim::SimLogicUnaryOp>()) {
-    if (unary.getKind() == sim::UnaryKind::Plus || unary.isBitwiseNegation()) {
+    if (unary.isBitwiseLogic()) {
       result = operand(unary.getInput());
       if (unary.isBitwiseNegation())
         std::swap(result.zero, result.one);

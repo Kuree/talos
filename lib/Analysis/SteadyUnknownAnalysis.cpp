@@ -4,10 +4,12 @@
 #include "talos/Analysis/BoundedLoopAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
+#include "talos/Analysis/LogicBitTransfer.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/UnknownBitGeometry.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
+#include "talos/Interfaces/LogicTransferInterface.h"
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
@@ -806,21 +808,6 @@ public:
       }
       return put(mask);
     };
-    // Subelement `index` of packed `type` when it fits `width` bits.
-    auto subelement = subelementPlacement;
-    // `bits` placed at every element of packed array `type`.
-    auto everyElement = [&](Type type,
-                            const APInt &bits) -> std::optional<APInt> {
-      APInt mask(*width, 0);
-      for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-           index != count; ++index) {
-        auto place = subelement(type, index, *width);
-        if (!place || place->second != bits.getBitWidth())
-          return std::nullopt;
-        mask.insertBits(bits, place->first);
-      }
-      return mask;
-    };
     return llvm::TypeSwitch<Operation *, LogicalResult>(op)
         .Case<sim::SimLogicConstantOp>([&](auto constant) {
           return put(~constant.getUnknown().zextOrTrunc(*width));
@@ -832,15 +819,17 @@ public:
             return unite(llvm::to_vector(llvm::seq(op->getNumOperands())));
           if (!ready())
             return success();
-          APInt mask(*width, 0);
+          SmallVector<APInt, 4> elements;
+          elements.reserve(op->getNumOperands());
           for (unsigned index = 0; index != op->getNumOperands(); ++index) {
-            auto place = subelement(result.getType(), index, *width);
             std::optional<APInt> bits = input(index);
-            if (!place || !bits || bits->getBitWidth() != place->second)
+            if (!bits)
               return everything();
-            mask.insertBits(*bits, place->first);
+            elements.push_back(std::move(*bits));
           }
-          return put(mask);
+          std::optional<APInt> mask =
+              transferAggregateConstruct(result.getType(), elements, *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimAggregateSplatOp>([&](auto) -> LogicalResult {
           if (array)
@@ -848,7 +837,8 @@ public:
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          std::optional<APInt> mask = everyElement(result.getType(), *bits);
+          std::optional<APInt> mask =
+              spreadAggregateElement(result.getType(), *bits, *width);
           return mask ? put(*mask) : everything();
         })
         .Case<sim::SimAggregateExtractOp>([&](auto extract) -> LogicalResult {
@@ -857,11 +847,9 @@ public:
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          auto place = subelement(extract.getInput().getType(),
-                                  extract.getIndex(), bits->getBitWidth());
-          if (!place || place->second != *width)
-            return everything();
-          return put(bits->extractBits(*width, place->first));
+          std::optional<APInt> mask = transferAggregateExtract(
+              extract.getInput().getType(), *bits, extract.getIndex(), *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimAggregateInsertOp>([&](auto insert) -> LogicalResult {
           if (array)
@@ -869,12 +857,11 @@ public:
           if (!ready())
             return success();
           std::optional<APInt> base = input(0), replacement = input(1);
-          auto place = subelement(result.getType(), insert.getIndex(), *width);
-          if (!base || !replacement || base->getBitWidth() != *width ||
-              !place || replacement->getBitWidth() != place->second)
+          if (!base || !replacement)
             return everything();
-          base->insertBits(*replacement, place->first);
-          return put(*base);
+          std::optional<APInt> mask = transferAggregateInsert(
+              result.getType(), *base, *replacement, insert.getIndex(), *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimArrayDynInsertOp>([&](auto) -> LogicalResult {
           // An invalid index writes nothing (7.4.5); a valid one may replace
@@ -885,7 +872,8 @@ public:
             return success();
           std::optional<APInt> base = input(0), replacement = input(1);
           std::optional<APInt> spread =
-              replacement ? everyElement(result.getType(), *replacement)
+              replacement ? spreadAggregateElement(result.getType(),
+                                                   *replacement, *width)
                           : std::nullopt;
           if (!base || base->getBitWidth() != *width || !spread)
             return everything();
@@ -893,7 +881,6 @@ public:
         })
         .Case<sim::SimArrayDynExtractOp>([&](auto extract) -> LogicalResult {
           // Any element, or for an invalid index the element type's default.
-          Type source = extract.getInput().getType();
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
@@ -901,15 +888,9 @@ public:
           if (inputArray(0))
             return bits->getBitWidth() == *width ? put(*bits | fallback)
                                                  : everything();
-          APInt mask = fallback;
-          for (unsigned index = 0, count = sim::getAggregateNumElements(source);
-               index != count; ++index) {
-            auto place = subelement(source, index, bits->getBitWidth());
-            if (!place || place->second != *width)
-              return everything();
-            mask |= bits->extractBits(*width, place->first);
-          }
-          return put(mask);
+          std::optional<APInt> mask = transferArrayDynExtract(
+              extract.getInput().getType(), *bits, fallback, *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimRefLoadOp>([&](auto load) { return visitLoad(load); })
         // An X/Z condition keeps a bit only where both operands hold the
@@ -938,21 +919,29 @@ public:
             return put(allOrNothing(lhs->isAllOnes() && rhs->isAllOnes()));
           }
         })
+        .Case<sim::SimLogicPowerOp>([&](auto) -> LogicalResult {
+          if (!ready())
+            return success();
+          std::optional<APInt> lhs = input(0), rhs = input(1);
+          if (!lhs || !rhs)
+            return everything();
+          return put(allOrNothing(lhs->isAllOnes() && rhs->isAllOnes()));
+        })
         .Case<sim::SimLogicUnaryOp>([&](auto unary) -> LogicalResult {
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          switch (unary.getKind()) {
-          case sim::UnaryKind::Plus:
-          case sim::UnaryKind::BitNot:
+          if (unary.isBitwiseLogic())
             return bits->getBitWidth() == *width ? put(*bits) : everything();
+          switch (unary.getKind()) {
           case sim::UnaryKind::LogicalNot:
             // One known 1 bit decides it (11.4.7).
             return put(allOrNothing(!bits->isZero()));
           case sim::UnaryKind::Negate:
             return put(allOrNothing(bits->isAllOnes()));
+          default:
+            return everything();
           }
-          return everything();
         })
         .Case<sim::SimLogicReductionOp>([&](auto reduction) -> LogicalResult {
           // A known 0 decides an AND reduction and a known 1 an OR; XOR
@@ -1016,13 +1005,9 @@ public:
             return everything();
           if (!amount->isAllOnes())
             return put(APInt(*width, 0));
-          APInt by;
-          auto constant =
-              shift.getAmount()
-                  .template getDefiningOp<sim::SimLogicConstantOp>();
-          if (constant && constant.getUnknown().isZero())
-            by = constant.getValue();
-          else if (!matchPattern(shift.getAmount(), m_ConstantInt(&by))) {
+          std::optional<unsigned> count =
+              getConstantShiftAmount(shift.getAmount(), *width);
+          if (!count) {
             // Logical shifts zero-fill vacated positions for any positive
             // shift amount, while arithmetic right shift replicates the sign
             // bit (IEEE 1800-2023 11.4.10).
@@ -1030,19 +1015,8 @@ public:
                        ? put(allOrNothing(!bits->isZero()))
                        : everything();
           }
-          unsigned count = by.getActiveBits() > 32
-                               ? *width
-                               : std::min<uint64_t>(by.getZExtValue(), *width);
-          switch (shift.getKind()) {
-          case sim::ShiftKind::Left:
-            return put(bits->shl(count) | APInt::getLowBitsSet(*width, count));
-          case sim::ShiftKind::Right:
-            return put(bits->lshr(count) |
-                       APInt::getHighBitsSet(*width, count));
-          case sim::ShiftKind::RightArith:
-            return put(bits->ashr(count));
-          }
-          return everything();
+          return put(transferShiftMask(*bits, *count, shift.getKind(),
+                                       /*vacatedFill=*/true));
         })
         .Case<sim::SimLogicDynExtractOp>([&](auto) -> LogicalResult {
           // An X/Z index makes every bit X (11.5.1).
@@ -1066,58 +1040,48 @@ public:
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          unsigned part = bits->getBitWidth();
-          if (part == 0 || *width % part)
-            return everything();
-          APInt mask(*width, 0);
-          for (unsigned at = 0; at != *width; at += part)
-            mask.insertBits(*bits, at);
-          return put(mask);
+          std::optional<APInt> mask = transferReplicateBits(*bits, *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimLogicExtractOp>([&](auto extract) -> LogicalResult {
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          if (extract.getLowBit() + *width > bits->getBitWidth())
-            return everything();
-          return put(bits->extractBits(*width, extract.getLowBit()));
+          std::optional<APInt> mask =
+              transferExtractBits(*bits, extract.getLowBit(), *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimLogicConcatOp>([&](auto) -> LogicalResult {
           if (!ready())
             return success();
-          APInt mask(*width, 0);
-          unsigned high = *width;
+          SmallVector<APInt, 4> parts;
+          parts.reserve(op->getNumOperands());
           for (unsigned index = 0; index != op->getNumOperands(); ++index) {
             std::optional<APInt> bits = input(index);
-            if (!bits || bits->getBitWidth() > high)
+            if (!bits)
               return everything();
-            high -= bits->getBitWidth();
-            mask.insertBits(*bits, high);
+            parts.push_back(std::move(*bits));
           }
-          return put(mask);
+          std::optional<APInt> mask = transferConcatBits(parts, *width);
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimLogicInsertOp>([&](auto insert) -> LogicalResult {
           if (!ready())
             return success();
           std::optional<APInt> base = input(0), replacement = input(1);
-          if (!base || !replacement || base->getBitWidth() != *width ||
-              insert.getLowBit() + replacement->getBitWidth() > *width)
+          if (!base || !replacement || base->getBitWidth() != *width)
             return everything();
-          base->insertBits(*replacement, insert.getLowBit());
-          return put(*base);
+          std::optional<APInt> mask =
+              transferInsertBits(*base, *replacement, insert.getLowBit());
+          return mask ? put(*mask) : everything();
         })
         .Case<sim::SimLogicResizeOp>([&](auto resize) -> LogicalResult {
           std::optional<APInt> bits = input(0);
           if (!bits)
             return success();
-          unsigned from = bits->getBitWidth();
-          if (*width <= from)
-            return put(bits->trunc(*width));
           // Zero extension adds known bits; sign extension copies the sign.
-          APInt mask = bits->zext(*width);
-          if (resize.getIsSigned() ? (*bits)[from - 1] : true)
-            mask.setBitsFrom(from);
-          return put(mask);
+          return put(transferResizeMask(*bits, *width, resize.getIsSigned(),
+                                        /*zeroExtendFill=*/true));
         })
         .Case<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(
             [&](auto) -> LogicalResult {
@@ -1127,20 +1091,7 @@ public:
               return bits->getBitWidth() == *width ? put(*bits) : everything();
             })
         .Case<SelectLikeOpInterface>([&](auto select) -> LogicalResult {
-          APInt mask(*width, 0);
-          for (auto [index, value] : llvm::enumerate(op->getOperands())) {
-            if (value == select.getCondition() ||
-                (value != select.getTrueValue() &&
-                 value != select.getFalseValue()))
-              continue;
-            std::optional<APInt> bits = input(index);
-            if (!bits)
-              return success();
-            if (bits->getBitWidth() != *width)
-              return everything();
-            mask |= *bits;
-          }
-          return put(mask);
+          return unite(getSelectAlternativeIndices(select));
         })
         .Default([&](Operation *) { return everything(); });
   }

@@ -153,6 +153,7 @@ TEST(InterfacesTest, LogicTransferInterface) {
         %6 = simulation.logic.shift left %a by %amt : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<4>
         %7 = simulation.logic.compare eq %a, %b : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<1>
         %8 = simulation.logic.logical and %a, %b : (!simulation.logic<4>, !simulation.logic<4>) -> !simulation.logic<1>
+        %9 = simulation.logic.unary plus %a : (!simulation.logic<4>) -> !simulation.logic<4>
         simulation.return
       }
     }
@@ -162,7 +163,7 @@ TEST(InterfacesTest, LogicTransferInterface) {
   SmallVector<talos::LogicTransferOpInterface> ops;
   module->walk(
       [&](talos::LogicTransferOpInterface iface) { ops.push_back(iface); });
-  ASSERT_EQ(ops.size(), 9u);
+  ASSERT_EQ(ops.size(), 10u);
 
   // bit_not
   EXPECT_TRUE(ops[0].isBitwiseLogic());
@@ -191,6 +192,9 @@ TEST(InterfacesTest, LogicTransferInterface) {
   // logical
   EXPECT_FALSE(ops[8].isBitwiseLogic());
   EXPECT_TRUE(ops[8].isKnownPreserving());
+  // unary plus acts bitwise
+  EXPECT_TRUE(ops[9].isBitwiseLogic());
+  EXPECT_TRUE(ops[9].isKnownPreserving());
 }
 
 TEST(InterfacesTest, SemanticASTInterface) {

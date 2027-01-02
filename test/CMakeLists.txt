@@ -471,6 +471,7 @@ add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
   Support/ContextCacheTest.cpp
   Support/GraphAlgorithmsTest.cpp
   Support/InterfacesTest.cpp
+  Support/LogicBitTransferTest.cpp
   Support/NativeRuntimePrototypeTest.cpp
   Support/OrderedDenseAnalysisTest.cpp
   Support/OverlapIndexTest.cpp

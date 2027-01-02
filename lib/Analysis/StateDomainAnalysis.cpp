@@ -11,6 +11,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Interfaces/LogicTransferInterface.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -383,17 +384,11 @@ transferStateDomain(Operation *op,
         combineOperands(op, operandFact, StateDomainReason::LogicBinary);
     if (operands.domain != StateDomain::TwoState)
       return operands;
-    switch (binary.getKind()) {
-    case sim::BinaryKind::UDiv:
-    case sim::BinaryKind::SDiv:
-    case sim::BinaryKind::UMod:
-    case sim::BinaryKind::SMod:
+    if (!binary.isKnownPreserving())
       return isKnownNonzero(binary.getRhs())
                  ? operands
                  : mayFourState(StateDomainReason::DivisionDivisor);
-    default:
-      return operands;
-    }
+    return operands;
   }
 
   if (auto logical = dyn_cast<sim::SimLogicLogicalOp>(op)) {
@@ -492,6 +487,11 @@ transferStateDomain(Operation *op,
         return hasUnknownPlane(op->getResult(0).getType())
                    ? mayFourState(StateDomainReason::UnknownConstant)
                    : twoState(StateDomainReason::Aggregate);
+      })
+      .Case<LogicTransferOpInterface>([&](LogicTransferOpInterface transfer) {
+        if (!transfer.isKnownPreserving())
+          return mayFourState(StateDomainReason::UnsupportedProducer);
+        return combineOperands(op, operandFact, StateDomainReason::LogicBinary);
       })
       .Default([&](Operation *) {
         return mayFourState(StateDomainReason::UnsupportedProducer);

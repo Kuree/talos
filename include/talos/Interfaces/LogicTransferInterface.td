@@ -16,7 +16,7 @@ def LogicTransferOpInterface : OpInterface<"LogicTransferOpInterface"> {
   let methods = [
     InterfaceMethod<
       /*desc=*/"Returns true when the operation acts independently per bit "
-               "lane (bitwise NOT, AND, OR, XOR, XNOR).",
+               "lane (unary plus, bitwise NOT, AND, OR, XOR, XNOR).",
       /*retTy=*/"bool",
       /*methodName=*/"isBitwiseLogic",
       /*args=*/(ins),
